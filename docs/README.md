@@ -23,6 +23,7 @@ Folder ini mendokumentasikan hasil deepscan proyek pada 2026-12-12.
 | [changelog.md](changelog.md) | Log update |
 | [error-log.md](error-log.md) | Log error dan temuan |
 | [upgrade-log.md](upgrade-log.md) | Log upgrade |
+| [rust-cms.md](rust-cms.md) | CMS Rust: stack, status, installer |
 | [environment.md](environment.md) | Versi PHP/MySQL/Node, konfigurasi `wp-config` |
 | [decisions.md](decisions.md) | Catatan keputusan dan alasannya |
 | [customizations.md](customizations.md) | Kustomisasi di luar bawaan |

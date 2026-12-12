@@ -1,0 +1,87 @@
+//! Router HTTP (Axum): installer, login, dan area admin.
+
+pub mod auth;
+mod pages;
+
+use axum::{
+    Router,
+    extract::{Request, State},
+    http::{HeaderValue, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
+use std::sync::{Arc, atomic::AtomicBool};
+use tower_http::{compression::CompressionLayer, trace::TraceLayer};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub pool: db::SqlitePool,
+    pub installed: Arc<AtomicBool>,
+    pub limiter: Arc<auth::LoginLimiter>,
+    /// Tandai cookie `Secure` (aktifkan di belakang HTTPS).
+    pub secure_cookies: bool,
+}
+
+impl AppState {
+    /// Membuat state dan membaca status instalasi dari database.
+    pub async fn new(pool: db::SqlitePool, secure_cookies: bool) -> Result<Self, sqlx::Error> {
+        let installed = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM options WHERE name = 'installed'")
+            .fetch_one(&pool)
+            .await?
+            > 0;
+        Ok(Self {
+            pool,
+            installed: Arc::new(AtomicBool::new(installed)),
+            limiter: Arc::new(auth::LoginLimiter::default()),
+            secure_cookies,
+        })
+    }
+
+    pub fn is_installed(&self) -> bool {
+        self.installed.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+/// Sebelum instalasi, semua route (kecuali installer, health, dan CSS) diarahkan ke /install.
+async fn require_install(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let path = req.uri().path();
+    let open = matches!(path, "/install" | "/health" | "/static/style.css");
+    if !state.is_installed() && !open {
+        return Redirect::to("/install").into_response();
+    }
+    next.run(req).await
+}
+
+async fn security_headers(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"),
+    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/health", get(pages::health))
+        .route("/static/style.css", get(pages::style))
+        .route("/install", get(pages::install_get).post(pages::install_post))
+        .route("/login", get(pages::login_get).post(pages::login_post))
+        .route("/logout", post(pages::logout_post))
+        .route("/", get(pages::home))
+        .route("/admin", get(pages::admin))
+        .layer(middleware::from_fn_with_state(state.clone(), require_install))
+        .layer(middleware::from_fn(security_headers))
+        .layer(CompressionLayer::new())
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+#[cfg(test)]
+mod tests;
