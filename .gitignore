@@ -13,6 +13,8 @@ wp-content/debug.log
 *.log
 *.sql
 *.sql.gz
+# Migrasi skema CMS Rust harus ikut ter-commit
+!rust/crates/db/migrations/*.sql
 node_modules/
 
 # OS / editor

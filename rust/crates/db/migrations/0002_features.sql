@@ -1,0 +1,6 @@
+CREATE INDEX post_terms_term ON post_terms (term_id);
+CREATE INDEX comments_post ON comments (post_id, status);
+ALTER TABLE media ADD COLUMN original_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE media ADD COLUMN size INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE media ADD COLUMN width INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE media ADD COLUMN height INTEGER NOT NULL DEFAULT 0;
