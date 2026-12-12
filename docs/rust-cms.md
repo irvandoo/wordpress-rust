@@ -9,21 +9,33 @@ Axum 0.8, Askama 0.14, SQLx 0.8 + SQLite (WAL), Argon2id, sesi sendiri (token ac
 | Fitur | Status |
 |---|---|
 | Skema DB + migrasi (`crates/db/migrations`) | Selesai |
-| Installer `/install` (judul, admin, email, kata sandi >= 12) | Selesai |
-| Login/logout, sesi 14 hari, cookie HttpOnly + SameSite=Strict | Selesai |
-| Pembatas login (5 gagal/15 menit per nama pengguna, dalam memori) | Selesai |
-| Header keamanan (CSP, nosniff, DENY frame, no-store) | Selesai |
-| Dasbor `/admin`, CRUD post dan halaman (editor Markdown, draf/terbit) | Selesai |
-| Peran: admin/editor semua; author hanya post miliknya; subscriber ditolak | Selesai |
-| Situs publik: beranda berpaginasi, post, halaman, menu halaman, 404 | Selesai |
-| SEO: canonical, meta description, Open Graph, JSON-LD BlogPosting, sitemap.xml, robots.txt, RSS | Selesai |
-| Redirect 301 otomatis saat slug berubah (tabel `redirects`) | Selesai |
-| Kategori/tag, komentar, media (unggah, WebP/AVIF), pencarian | Belum |
-| REST API + OpenAPI, impor WordPress (REST/WXR) | Belum |
-| Pembersihan shortcode saat impor, CLI `install` | Belum |
+| Installer web `/install` dan CLI `web install` | Selesai |
+| Login/logout, sesi 14 hari, cookie HttpOnly + SameSite=Strict, pembatas login | Selesai |
+| CRUD post dan halaman (Markdown disanitasi, draf/terbit), peran admin/editor/author | Selesai |
+| Kategori dan tag (arsip `/category/{slug}`, `/tag/{slug}`) | Selesai |
+| Pencarian `/search?q=` (LIKE dengan escape wildcard) | Selesai |
+| Komentar: honeypot, batas kecepatan, moderasi di `/admin/comments`, teks di-escape | Selesai |
+| Media: validasi isi gambar, metadata dibuang, penyajian aman `/uploads/{nama}` | Selesai |
+| SEO: canonical, meta, Open Graph, JSON-LD, sitemap, robots, RSS | Selesai |
+| Redirect 301 otomatis saat slug berubah dan saat impor WordPress | Selesai |
+| API JSON baca-saja `/api/v1/*` + OpenAPI `/api/v1/openapi.json` (CORS GET) | Selesai |
+| Impor WordPress: `web import-wp <url>` (REST) dan `web import-wxr <file>` | Selesai (REST langsung belum diuji ke situs nyata) |
+| Pembersihan shortcode/page builder saat impor | Selesai |
+| API tulis (POST/PUT) dan token API | Belum |
+| Konversi WebP/AVIF lossy, thumbnail multi-ukuran | Belum |
+| Impor komentar dan media dari WordPress | Belum |
 
 ## Cara kerja installer
 Sebelum terpasang, semua route kecuali `/install`, `/health`, dan CSS diarahkan ke `/install`. Pemasangan mengklaim baris `options.installed` di dalam transaksi, sehingga hanya satu permintaan yang berhasil; sesudahnya `/install` mengembalikan 403 dan GET mengarah ke `/login`.
+
+## CLI
+```
+web serve                                         # default
+CMS_ADMIN_PASSWORD=... web install --title T --login L --email E
+web import-wp https://situs-lama.id               # via /wp-json/wp/v2
+web import-wxr ekspor.xml                         # Alat > Ekspor di WordPress
+```
+Impor idempoten (slug yang sudah ada dilewati), mempertahankan slug, tanggal, kategori/tag, dan membuat redirect 301 dari path lama (mis. `/2020/05/judul`) ke `/judul`. Konten HTML disimpan apa adanya lalu disanitasi saat dirender.
 
 ## Menjalankan
 ```
@@ -31,7 +43,7 @@ cd rust
 cargo run -p web          # http://127.0.0.1:3000/install
 cargo test --workspace
 ```
-Env: `SITE_URL` (dipakai canonical, sitemap, RSS), `DATABASE_URL` (default `sqlite://data/cms.db`), `BIND_ADDR`, `COOKIE_SECURE=1` di belakang HTTPS. Folder `data/` dan `target/` tidak masuk git.
+Env: `UPLOADS_DIR` (default `data/uploads`), `SITE_URL` (dipakai canonical, sitemap, RSS), `DATABASE_URL` (default `sqlite://data/cms.db`), `BIND_ADDR`, `COOKIE_SECURE=1` di belakang HTTPS. Folder `data/` dan `target/` tidak masuk git.
 
 ## Toolchain lokal
 Rust terpasang di `D:\installed\dev\rust` tanpa mengubah PATH. Set `CARGO_HOME=D:/installed/dev/rust/cargo` dan `RUSTUP_HOME=D:/installed/dev/rust/rustup`, lalu jalankan `$CARGO_HOME/bin/cargo`.

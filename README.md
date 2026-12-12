@@ -26,6 +26,18 @@ Basis WordPress 7.2 (rilis resmi dari wordpress.org) untuk pengembangan lokal di
 
 Rincian ada di [docs/features.md](docs/features.md).
 
+## CMS Rust (folder `rust/`)
+
+Selain basis WordPress, repositori ini memuat CMS yang ditulis ulang dalam Rust (Axum, SQLx + SQLite, Askama): installer, login, post/halaman Markdown, kategori/tag, komentar bermoderasi, unggah media, SEO (sitemap, RSS, JSON-LD), API JSON dengan OpenAPI, dan impor dari WordPress (REST atau WXR). Satu binary, tanpa server database terpisah.
+
+```
+cd rust
+cargo run -p web            # http://127.0.0.1:3000/install
+cargo test --workspace
+```
+
+Detail dan status fitur: [docs/rust-cms.md](docs/rust-cms.md).
+
 ## Struktur
 
 ```

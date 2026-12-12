@@ -16,6 +16,8 @@ ammonia.workspace = true
 pulldown-cmark.workspace = true
 serde_json.workspace = true
 image.workspace = true
+quick-xml.workspace = true
+reqwest.workspace = true
 db = { path = "../db" }
 serde.workspace = true
 sha2.workspace = true

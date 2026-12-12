@@ -1,6 +1,6 @@
 //! Pengolahan konten: slug, Markdown -> HTML aman, dan kutipan.
 
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
+use pulldown_cmark::{Options, Parser, html};
 use sqlx::SqlitePool;
 
 /// Slug yang tidak boleh dipakai karena bentrok dengan route aplikasi.
@@ -38,23 +38,11 @@ pub fn render_markdown(md: &str) -> String {
 }
 
 /// Kutipan teks polos (tanpa markup) untuk daftar, meta description, dan RSS.
+/// Dihitung dari HTML yang sudah disanitasi sehingga HTML mentah (hasil impor) ikut benar.
 pub fn excerpt(md: &str, max: usize) -> String {
-    let mut text = String::new();
-    for ev in Parser::new(md) {
-        match ev {
-            Event::Text(t) | Event::Code(t) => {
-                text.push_str(&t);
-                text.push(' ');
-            }
-            Event::SoftBreak | Event::HardBreak => text.push(' '),
-            Event::End(TagEnd::Paragraph | TagEnd::Heading(_)) => text.push(' '),
-            Event::Start(Tag::CodeBlock(_)) => {}
-            _ => {}
-        }
-        if text.chars().count() > max * 2 {
-            break;
-        }
-    }
+    let html = render_markdown(md);
+    let text = ammonia::Builder::empty().clean(&html).to_string();
+    let text = decode_entities(&text);
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.chars().count() <= max {
         collapsed
@@ -62,6 +50,42 @@ pub fn excerpt(md: &str, max: usize) -> String {
         let cut: String = collapsed.chars().take(max).collect();
         format!("{}…", cut.trim_end())
     }
+}
+
+/// Mengurai entitas HTML umum pada judul (mis. `&#8217;`, `&amp;`).
+pub fn decode_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(pos) = rest.find('&') {
+        out.push_str(&rest[..pos]);
+        let tail = &rest[pos..];
+        if let Some(end) = tail.find(';').filter(|e| *e <= 10) {
+            let ent = &tail[1..end];
+            let decoded = match ent {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "nbsp" => Some(' '),
+                _ => ent
+                    .strip_prefix('#')
+                    .and_then(|n| {
+                        n.strip_prefix(['x', 'X']).map_or_else(|| n.parse::<u32>().ok(), |h| u32::from_str_radix(h, 16).ok())
+                    })
+                    .and_then(char::from_u32),
+            };
+            if let Some(c) = decoded {
+                out.push(c);
+                rest = &tail[end + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = &tail[1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Slug unik per jenis konten; menambah -2, -3, ... bila bentrok.
@@ -117,6 +141,11 @@ mod tests {
         assert!(html.contains("<h1>Judul</h1>"));
         assert!(!html.contains("<script"));
         assert!(!html.contains("javascript:"));
+    }
+
+    #[test]
+    fn excerpt_handles_raw_html_and_entities() {
+        assert_eq!(excerpt("<p>Isi &amp; <b>pertama</b><script>x()</script></p>", 100), "Isi & pertama");
     }
 
     #[test]

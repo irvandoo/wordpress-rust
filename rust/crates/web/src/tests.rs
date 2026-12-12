@@ -442,3 +442,36 @@ async fn media_upload_and_serve() {
     assert_eq!(get(&app, &format!("/uploads/{name}")).await.0, StatusCode::NOT_FOUND);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn json_api() {
+    let pool = db::connect("sqlite::memory:").await.unwrap();
+    let app = router(AppState::new(pool.clone(), false).await.unwrap().with_site_url("https://contoh.id"));
+    let session = install_and_login(&app).await;
+    for (title, status) in [("Terbit", "published"), ("Draf", "draft")] {
+        let (ck, csrf) = csrf_for(&app, "/admin/posts/new", &session).await;
+        let body = format!("csrf={csrf}&title={title}&slug=&status={status}&tags=api&body_md=isi+{title}");
+        app.clone().oneshot(form(Request::builder().uri("/admin/posts/new"), &ck, body)).await.unwrap();
+    }
+    let (st, h, body) = get(&app, "/api/v1/posts").await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(h[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["total"], 1);
+    assert_eq!(v["items"][0]["slug"], "terbit");
+    assert_eq!(v["items"][0]["tags"][0]["slug"], "api");
+    assert!(!body.contains("Draf"));
+
+    let (st, _, body) = get(&app, "/api/v1/posts/terbit").await;
+    assert_eq!(st, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["url"], "https://contoh.id/terbit");
+    assert!(v["content_html"].as_str().unwrap().contains("isi"));
+    assert_eq!(get(&app, "/api/v1/posts/draf").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(get(&app, "/api/v1/pages/terbit").await.0, StatusCode::NOT_FOUND, "post bukan halaman");
+
+    let (_, _, tags) = get(&app, "/api/v1/tags").await;
+    assert!(tags.contains("\"count\":1"));
+    let (_, _, spec) = get(&app, "/api/v1/openapi.json").await;
+    assert!(spec.contains("\"openapi\":\"3.0.3\""));
+}

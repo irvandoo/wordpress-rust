@@ -1,9 +1,12 @@
 //! Router HTTP (Axum): installer, login, dan area admin.
 
 pub mod auth;
+pub use pages::install_headless;
 mod admin;
+mod api;
 mod comments;
 mod content;
+pub mod import;
 mod media;
 mod pages;
 mod public;
@@ -118,6 +121,7 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/{kind}/new", get(admin::new_get).post(admin::new_post))
         .route("/admin/{kind}/{id}", get(admin::edit_get).post(admin::edit_post))
         .route("/admin/{kind}/{id}/delete", post(admin::delete_post))
+        .merge(api::router())
         .fallback(public::fallback)
         .layer(middleware::from_fn_with_state(state.clone(), require_install))
         .layer(middleware::from_fn(security_headers))

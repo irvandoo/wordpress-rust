@@ -189,7 +189,7 @@ pub async fn install_post(State(state): State<AppState>, jar: CookieJar, Form(f)
         Err(e) => return server_error(e),
     };
 
-    match create_site(&state, f.site_title.trim(), &f.login, f.email.trim(), &hash).await {
+    match create_site(&state.pool, f.site_title.trim(), &f.login, f.email.trim(), &hash).await {
         Ok(true) => {
             state.installed.store(true, Ordering::Release);
             (jar.remove(Cookie::from(auth::CSRF_COOKIE)), Redirect::to("/login")).into_response()
@@ -200,8 +200,8 @@ pub async fn install_post(State(state): State<AppState>, jar: CookieJar, Form(f)
 }
 
 /// Membuat admin dan opsi situs secara atomik. `Ok(false)` bila sudah terpasang.
-async fn create_site(state: &AppState, title: &str, login: &str, email: &str, hash: &str) -> Result<bool, sqlx::Error> {
-    let mut tx = state.pool.begin().await?;
+pub(crate) async fn create_site(pool: &db::SqlitePool, title: &str, login: &str, email: &str, hash: &str) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
     // Klaim "installed" lebih dulu; hanya satu permintaan yang berhasil.
     let claimed = sqlx::query("INSERT OR IGNORE INTO options (name, value) VALUES ('installed', '1')")
         .execute(&mut *tx)
@@ -315,4 +315,25 @@ pub async fn admin(State(state): State<AppState>, jar: CookieJar) -> Response {
     let title = site_title(&state).await;
     let (jar, csrf) = issue_csrf(&state, jar);
     (jar, html(AdminPage { csrf: &csrf, site_title: &title, login: &user.login, role: &user.role })).into_response()
+}
+
+/// Instalasi tanpa browser (CLI). `Ok(false)` bila situs sudah terpasang.
+pub async fn install_headless(
+    pool: &db::SqlitePool,
+    title: &str,
+    login: &str,
+    email: &str,
+    password: &str,
+) -> anyhow::Result<bool> {
+    let form = InstallForm {
+        csrf: String::new(),
+        site_title: title.into(),
+        login: login.into(),
+        email: email.into(),
+        password: password.into(),
+        password2: password.into(),
+    };
+    validate_install(&form).map_err(|m| anyhow::anyhow!(m))?;
+    let hash = auth::hash_password(password.to_string()).await?;
+    Ok(create_site(pool, title.trim(), login, email.trim(), &hash).await?)
 }
