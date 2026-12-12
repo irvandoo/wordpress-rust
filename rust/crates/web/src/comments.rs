@@ -1,10 +1,11 @@
 //! Komentar: formulir publik (honeypot, batas kecepatan, moderasi) dan antrean admin.
 
 use crate::pages::{csrf_ok, current_user, html, issue_csrf, server_error};
+use crate::ratelimit::{self, ClientIp};
 use crate::{AppState, public};
 use askama::Template;
 use axum::{
-    Form,
+    Extension, Form,
     extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Redirect, Response},
@@ -72,6 +73,7 @@ fn email_ok(e: &str) -> bool {
 
 pub async fn form_post(
     State(state): State<AppState>,
+    Extension(ip): Extension<ClientIp>,
     jar: CookieJar,
     Path(id): Path<i64>,
     Form(f): Form<CommentForm>,
@@ -79,6 +81,9 @@ pub async fn form_post(
     let Some((title, slug)) = post_info(&state, id).await else { return StatusCode::NOT_FOUND.into_response() };
     if !csrf_ok(&jar, &f.csrf) {
         return (StatusCode::FORBIDDEN, "Token CSRF tidak valid. Muat ulang halaman.").into_response();
+    }
+    if let Err(retry) = state.rl.hit(&format!("comment:{}", ip.0), 10, std::time::Duration::from_secs(600)) {
+        return ratelimit::too_many(retry);
     }
     let site = match public::site(&state).await {
         Ok(s) => s,

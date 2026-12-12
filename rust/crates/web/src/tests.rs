@@ -534,3 +534,66 @@ async fn api_write_with_token() {
     app.clone().oneshot(form(Request::builder().uri(format!("/admin/tokens/{tid}/revoke")), &ck, format!("csrf={csrf}"))).await.unwrap();
     assert_eq!(app.clone().oneshot(call("POST", "/api/v1/posts", Some(&bearer), payload)).await.unwrap().status(), StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn per_ip_rate_limits_and_weak_passwords() {
+    let pool = db::connect("sqlite::memory:").await.unwrap();
+    let app = router(AppState::new(pool.clone(), false).await.unwrap().with_trust_proxy(true));
+
+    // Kata sandi lemah ditolak oleh installer
+    let res = app.clone().oneshot(Request::get("/install").body(Body::empty()).unwrap()).await.unwrap();
+    let ck = cookies(&res);
+    let csrf = csrf_from(&ck);
+    let weak = form(
+        Request::builder().uri("/install"),
+        &ck,
+        format!("csrf={csrf}&site_title=T&login=admin&email=a%40b.co&password=passwordpassword&password2=passwordpassword"),
+    );
+    assert_eq!(app.clone().oneshot(weak).await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let session = install_and_login(&app).await;
+    assert!(session.contains("cms_session="));
+
+    // Login: 30 percobaan/IP, lalu 429 dengan Retry-After; IP lain tetap boleh
+    let res = app.clone().oneshot(Request::get("/login").body(Body::empty()).unwrap()).await.unwrap();
+    let ck = cookies(&res);
+    let csrf = csrf_from(&ck);
+    let attempt = |ip: &str, user: usize| {
+        Request::builder()
+            .method("POST")
+            .uri("/login")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, &ck)
+            .header("x-forwarded-for", format!("1.1.1.1, {ip}"))
+            .body(Body::from(format!("csrf={csrf}&login=u{user}&password=salah-salah-salah")))
+            .unwrap()
+    };
+    // install_and_login sudah memakai 1 percobaan dari 127.0.0.1; IP uji berbeda
+    let mut last = StatusCode::OK;
+    for n in 0..31 {
+        last = app.clone().oneshot(attempt("9.9.9.9", n)).await.unwrap().status();
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    let res = app.clone().oneshot(attempt("9.9.9.9", 99)).await.unwrap();
+    assert!(res.headers().contains_key(header::RETRY_AFTER));
+    assert_eq!(app.clone().oneshot(attempt("8.8.8.8", 1)).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+
+    // X-Forwarded-For dari klien diabaikan bila TRUST_PROXY mati
+    let pool2 = db::connect("sqlite::memory:").await.unwrap();
+    let app2 = router(AppState::new(pool2, false).await.unwrap());
+    let state_untrusted = app2.clone().oneshot(Request::get("/health").header("x-forwarded-for", "5.5.5.5").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(state_untrusted.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn api_write_is_rate_limited() {
+    let pool = db::connect("sqlite::memory:").await.unwrap();
+    let app = router(AppState::new(pool, false).await.unwrap());
+    install_and_login(&app).await;
+    let mut codes = Vec::new();
+    for _ in 0..62 {
+        let req = Request::builder().method("POST").uri("/api/v1/posts").header(header::CONTENT_TYPE, "application/json").body(Body::from(r#"{"title":"x"}"#)).unwrap();
+        codes.push(app.clone().oneshot(req).await.unwrap().status());
+    }
+    assert_eq!(codes[0], StatusCode::UNAUTHORIZED);
+    assert_eq!(codes[61], StatusCode::TOO_MANY_REQUESTS);
+}

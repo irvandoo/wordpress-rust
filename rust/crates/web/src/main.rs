@@ -74,12 +74,25 @@ async fn serve(pool: db::SqlitePool) -> Result<()> {
     let state = web::AppState::new(pool, secure_cookies)
         .await?
         .with_site_url(&site_url)
+        .with_trust_proxy(std::env::var("TRUST_PROXY").is_ok_and(|v| v == "1" || v == "true"))
         .with_uploads_dir(std::env::var("UPLOADS_DIR").unwrap_or_else(|_| "data/uploads".into()));
     if !state.is_installed() {
         tracing::info!("belum terpasang: buka http://{addr}/install");
     }
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     tracing::info!("listening on http://{addr}");
-    axum::serve(listener, web::router(state)).await?;
+    let janitor = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+        loop {
+            tick.tick().await;
+            janitor.housekeeping().await;
+        }
+    });
+    axum::serve(
+        listener,
+        web::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }

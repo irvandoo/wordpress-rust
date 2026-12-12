@@ -2,8 +2,9 @@
 
 use crate::{AppState, auth};
 use askama::Template;
+use crate::ratelimit::{self, ClientIp};
 use axum::{
-    Form, Json,
+    Extension, Form, Json,
     extract::State,
     http::{StatusCode, header},
     response::{Html, IntoResponse, Redirect, Response},
@@ -159,15 +160,26 @@ fn validate_install(f: &InstallForm) -> Result<(), &'static str> {
     if f.password.len() > 256 {
         return Err("Kata sandi terlalu panjang.");
     }
+    if ratelimit::weak_password(&f.password) {
+        return Err("Kata sandi terlalu umum atau mudah ditebak.");
+    }
     if f.password != f.password2 {
         return Err("Konfirmasi kata sandi tidak sama.");
     }
     Ok(())
 }
 
-pub async fn install_post(State(state): State<AppState>, jar: CookieJar, Form(f): Form<InstallForm>) -> Response {
+pub async fn install_post(
+    State(state): State<AppState>,
+    Extension(ip): Extension<ClientIp>,
+    jar: CookieJar,
+    Form(f): Form<InstallForm>,
+) -> Response {
     if state.is_installed() {
         return (StatusCode::FORBIDDEN, "Situs sudah terpasang.").into_response();
+    }
+    if let Err(retry) = state.rl.hit(&format!("install:{}", ip.0), 20, std::time::Duration::from_secs(3600)) {
+        return ratelimit::too_many(retry);
     }
     if !csrf_ok(&jar, &f.csrf) {
         return (StatusCode::FORBIDDEN, "Token CSRF tidak valid. Muat ulang halaman.").into_response();
@@ -243,9 +255,17 @@ pub async fn login_get(State(state): State<AppState>, jar: CookieJar) -> Respons
     (jar, html(LoginPage { csrf: &csrf, error: None, login: "" })).into_response()
 }
 
-pub async fn login_post(State(state): State<AppState>, jar: CookieJar, Form(f): Form<LoginForm>) -> Response {
+pub async fn login_post(
+    State(state): State<AppState>,
+    Extension(ip): Extension<ClientIp>,
+    jar: CookieJar,
+    Form(f): Form<LoginForm>,
+) -> Response {
     if !csrf_ok(&jar, &f.csrf) {
         return (StatusCode::FORBIDDEN, "Token CSRF tidak valid. Muat ulang halaman.").into_response();
+    }
+    if let Err(retry) = state.rl.hit(&format!("login:{}", ip.0), 30, std::time::Duration::from_secs(900)) {
+        return ratelimit::too_many(retry);
     }
     let key = f.login.trim().to_lowercase();
     let fail = |state: &AppState, jar: CookieJar, msg: &str, status: StatusCode| {

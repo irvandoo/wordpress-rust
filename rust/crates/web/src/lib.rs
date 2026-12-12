@@ -10,6 +10,7 @@ pub mod import;
 mod media;
 mod pages;
 mod public;
+mod ratelimit;
 mod terms;
 mod tokens;
 
@@ -35,6 +36,10 @@ pub struct AppState {
     pub site_url: String,
     /// Folder penyimpanan unggahan media.
     pub uploads_dir: std::path::PathBuf,
+    /// Pembatas kecepatan per IP.
+    pub rl: Arc<ratelimit::RateLimiter>,
+    /// Percayai `X-Forwarded-For` dari satu reverse proxy.
+    pub trust_proxy: bool,
 }
 
 impl AppState {
@@ -51,6 +56,8 @@ impl AppState {
             secure_cookies,
             site_url: "http://localhost:3000".into(),
             uploads_dir: "data/uploads".into(),
+            rl: Arc::new(ratelimit::RateLimiter::default()),
+            trust_proxy: false,
         })
     }
 
@@ -62,6 +69,17 @@ impl AppState {
     pub fn with_uploads_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
         self.uploads_dir = dir.into();
         self
+    }
+
+    pub fn with_trust_proxy(mut self, on: bool) -> Self {
+        self.trust_proxy = on;
+        self
+    }
+
+    /// Membersihkan sesi kedaluwarsa dan entri pembatas lama (dipanggil berkala).
+    pub async fn housekeeping(&self) {
+        let _ = sqlx::query("DELETE FROM sessions WHERE expires_at < ?").bind(auth::now()).execute(&self.pool).await;
+        self.rl.prune(std::time::Duration::from_secs(3600));
     }
 
     pub fn is_installed(&self) -> bool {
@@ -79,7 +97,7 @@ async fn require_install(State(state): State<AppState>, req: Request, next: Next
     next.run(req).await
 }
 
-async fn security_headers(req: Request, next: Next) -> Response {
+async fn security_headers(State(state): State<AppState>, req: Request, next: Next) -> Response {
     let private = ["/admin", "/login", "/logout", "/install"].iter().any(|p| req.uri().path().starts_with(p));
     let mut res = next.run(req).await;
     let h = res.headers_mut();
@@ -90,6 +108,9 @@ async fn security_headers(req: Request, next: Next) -> Response {
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static("default-src 'self'; img-src 'self' data: https:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"),
     );
+    if state.secure_cookies {
+        h.insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=31536000; includeSubDomains"));
+    }
     if private {
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
@@ -124,10 +145,15 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/{kind}/new", get(admin::new_get).post(admin::new_post))
         .route("/admin/{kind}/{id}", get(admin::edit_get).post(admin::edit_post))
         .route("/admin/{kind}/{id}/delete", post(admin::delete_post))
-        .merge(api::router())
+        .merge(api::router().layer(middleware::from_fn_with_state(state.clone(), ratelimit::api_limit)))
         .fallback(public::fallback)
         .layer(middleware::from_fn_with_state(state.clone(), require_install))
-        .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn_with_state(state.clone(), security_headers))
+        .layer(tower_http::timeout::TimeoutLayer::with_status_code(
+            axum::http::StatusCode::REQUEST_TIMEOUT,
+            std::time::Duration::from_secs(30),
+        ))
+        .layer(middleware::from_fn_with_state(state.clone(), ratelimit::client_ip))
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
         .with_state(state)
