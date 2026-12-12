@@ -11,17 +11,22 @@ use axum::{
 };
 use axum_extra::extract::cookie::CookieJar;
 use image::{ImageFormat, ImageReader, imageops::FilterType};
+use sqlx::SqlitePool;
+use std::path::Path as FsPath;
 use serde::Deserialize;
 use std::io::Cursor;
 
 const MAX_BYTES: usize = 10 * 1024 * 1024;
 const MAX_DIM: u32 = 12_000;
 const MAX_SIDE: u32 = 2400;
+/// Lebar thumbnail yang dibuat bila gambar lebih lebar.
+pub(crate) const THUMB_WIDTHS: [u32; 2] = [480, 1200];
 
 pub struct MediaRow {
     id: i64,
     url: String,
     alt: String,
+    thumb: String,
     width: i64,
     height: i64,
     kb: i64,
@@ -47,7 +52,15 @@ async fn page(state: &AppState, jar: CookieJar, status: StatusCode, error: Optio
     };
     let rows = rows
         .into_iter()
-        .map(|(id, path, alt, width, height, size)| MediaRow { id, url: format!("/uploads/{path}"), alt, width, height, kb: size / 1024 })
+        .map(|(id, path, alt, width, height, size)| MediaRow {
+            id,
+            thumb: if width > THUMB_WIDTHS[0] as i64 { thumb_name(&path, THUMB_WIDTHS[0]) } else { path.clone() },
+            url: format!("/uploads/{path}"),
+            alt,
+            width,
+            height,
+            kb: size / 1024,
+        })
         .collect();
     let (jar, csrf) = issue_csrf(state, jar);
     (status, jar, html(MediaPage { csrf, error, rows })).into_response()
@@ -65,8 +78,28 @@ pub async fn list(State(state): State<AppState>, jar: CookieJar) -> Response {
     page(&state, jar, StatusCode::OK, None).await
 }
 
-/// Memvalidasi dan membersihkan gambar. Mengembalikan (ekstensi, byte, lebar, tinggi).
-fn process_image(bytes: &[u8]) -> Result<(&'static str, Vec<u8>, u32, u32), &'static str> {
+pub(crate) struct Processed {
+    pub ext: &'static str,
+    pub data: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    /// (lebar, byte) thumbnail yang lebih kecil dari gambar asli.
+    pub thumbs: Vec<(u32, Vec<u8>)>,
+}
+
+fn encode(img: &image::DynamicImage, format: ImageFormat) -> Result<Vec<u8>, &'static str> {
+    let mut out = Vec::new();
+    if format == ImageFormat::Jpeg {
+        let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85);
+        image::DynamicImage::ImageRgb8(img.to_rgb8()).write_with_encoder(enc).map_err(|_| "Gagal memproses gambar.")?;
+    } else {
+        img.write_to(&mut Cursor::new(&mut out), ImageFormat::Png).map_err(|_| "Gagal memproses gambar.")?;
+    }
+    Ok(out)
+}
+
+/// Memvalidasi dan membersihkan gambar, serta membuat thumbnail.
+pub(crate) fn process_image(bytes: &[u8]) -> Result<Processed, &'static str> {
     let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|_| "Berkas bukan gambar.")?;
     let format = reader.format().ok_or("Format gambar tidak dikenali.")?;
     let ext = match format {
@@ -83,21 +116,71 @@ fn process_image(bytes: &[u8]) -> Result<(&'static str, Vec<u8>, u32, u32), &'st
     // GIF (animasi) dan WebP disimpan apa adanya setelah lolos validasi dimensi dan dekode.
     let mut img = image::load_from_memory_with_format(bytes, format).map_err(|_| "Gambar rusak.")?;
     if matches!(format, ImageFormat::Gif | ImageFormat::WebP) {
-        return Ok((ext, bytes.to_vec(), w, h));
+        return Ok(Processed { ext, data: bytes.to_vec(), width: w, height: h, thumbs: Vec::new() });
     }
     // PNG/JPEG dikodekan ulang: metadata (EXIF/GPS) hilang dan ukuran dibatasi.
     if w > MAX_SIDE || h > MAX_SIDE {
         img = img.resize(MAX_SIDE, MAX_SIDE, FilterType::Lanczos3);
     }
     let (w, h) = (img.width(), img.height());
-    let mut out = Vec::new();
-    if format == ImageFormat::Jpeg {
-        let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85);
-        image::DynamicImage::ImageRgb8(img.to_rgb8()).write_with_encoder(enc).map_err(|_| "Gagal memproses gambar.")?;
-    } else {
-        img.write_to(&mut Cursor::new(&mut out), ImageFormat::Png).map_err(|_| "Gagal memproses gambar.")?;
+    let data = encode(&img, format)?;
+    let mut thumbs = Vec::new();
+    for tw in THUMB_WIDTHS {
+        if w > tw {
+            let small = img.resize(tw, 20_000, FilterType::Lanczos3);
+            thumbs.push((tw, encode(&small, format)?));
+        }
     }
-    Ok((ext, out, w, h))
+    Ok(Processed { ext, data, width: w, height: h, thumbs })
+}
+
+pub(crate) enum StoreError {
+    /// Berkas ditolak (pesan aman ditampilkan ke pengguna).
+    Rejected(String),
+    Internal(String),
+}
+
+pub(crate) fn thumb_name(name: &str, width: u32) -> String {
+    match name.split_once('.') {
+        Some((stem, ext)) => format!("{stem}-w{width}.{ext}"),
+        None => name.to_string(),
+    }
+}
+
+/// Memproses gambar, menyimpan berkas dan thumbnail, lalu mencatatnya di tabel media.
+/// Dipakai bersama oleh unggahan dasbor dan impor WordPress.
+pub(crate) async fn store(
+    pool: &SqlitePool,
+    dir: &FsPath,
+    original: &str,
+    alt: &str,
+    bytes: Vec<u8>,
+) -> Result<String, StoreError> {
+    let p = match tokio::task::spawn_blocking(move || process_image(&bytes)).await {
+        Ok(Ok(p)) => p,
+        Ok(Err(msg)) => return Err(StoreError::Rejected(msg.into())),
+        Err(e) => return Err(StoreError::Internal(e.to_string())),
+    };
+    let internal = |e: &dyn std::fmt::Display| StoreError::Internal(e.to_string());
+    let stem = auth::random_token()[..24].to_string();
+    let name = format!("{stem}.{}", p.ext);
+    tokio::fs::create_dir_all(dir).await.map_err(|e| internal(&e))?;
+    tokio::fs::write(dir.join(&name), &p.data).await.map_err(|e| internal(&e))?;
+    for (tw, data) in &p.thumbs {
+        tokio::fs::write(dir.join(thumb_name(&name, *tw)), data).await.map_err(|e| internal(&e))?;
+    }
+    sqlx::query("INSERT INTO media (path, mime, alt, original_name, size, width, height) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .bind(&name)
+        .bind(mime(p.ext))
+        .bind(alt)
+        .bind(original)
+        .bind(p.data.len() as i64)
+        .bind(p.width as i64)
+        .bind(p.height as i64)
+        .execute(pool)
+        .await
+        .map_err(|e| internal(&e))?;
+    Ok(name)
 }
 
 pub async fn upload(State(state): State<AppState>, jar: CookieJar, mut mp: Multipart) -> Response {
@@ -135,40 +218,15 @@ pub async fn upload(State(state): State<AppState>, jar: CookieJar, mut mp: Multi
     let Some(bytes) = file else {
         return page(&state, jar, StatusCode::UNPROCESSABLE_ENTITY, Some("Pilih berkas gambar.".into())).await;
     };
-    // Pemrosesan gambar berat CPU: jalankan di thread blocking.
-    let processed = tokio::task::spawn_blocking(move || process_image(&bytes)).await;
-    let (ext, data, w, h) = match processed {
-        Ok(Ok(v)) => v,
-        Ok(Err(msg)) => return page(&state, jar, StatusCode::UNPROCESSABLE_ENTITY, Some(msg.into())).await,
-        Err(e) => return server_error(e),
-    };
-    let name = format!("{}.{ext}", &auth::random_token()[..24]);
-    if let Err(e) = tokio::fs::create_dir_all(&state.uploads_dir).await {
-        return server_error(e);
-    }
-    if let Err(e) = tokio::fs::write(state.uploads_dir.join(&name), &data).await {
-        return server_error(e);
-    }
     let alt: String = alt.trim().chars().take(200).collect();
-    if let Err(e) = sqlx::query(
-        "INSERT INTO media (path, mime, alt, original_name, size, width, height) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&name)
-    .bind(mime(ext))
-    .bind(alt)
-    .bind(orig)
-    .bind(data.len() as i64)
-    .bind(w as i64)
-    .bind(h as i64)
-    .execute(&state.pool)
-    .await
-    {
-        return server_error(e);
+    match store(&state.pool, &state.uploads_dir, &orig, &alt, bytes).await {
+        Ok(_) => Redirect::to("/admin/media").into_response(),
+        Err(StoreError::Rejected(msg)) => page(&state, jar, StatusCode::UNPROCESSABLE_ENTITY, Some(msg)).await,
+        Err(StoreError::Internal(e)) => server_error(e),
     }
-    Redirect::to("/admin/media").into_response()
 }
 
-fn mime(ext: &str) -> &'static str {
+pub(crate) fn mime(ext: &str) -> &'static str {
     match ext {
         "png" => "image/png",
         "jpg" => "image/jpeg",
@@ -177,9 +235,15 @@ fn mime(ext: &str) -> &'static str {
     }
 }
 
-fn valid_name(name: &str) -> Option<&str> {
+pub(crate) fn valid_name(name: &str) -> Option<&str> {
     let (stem, ext) = name.split_once('.')?;
-    let ok = stem.len() == 24 && stem.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    let (base, suffix) = match stem.split_once("-w") {
+        Some((b, w)) => (b, Some(w)),
+        None => (stem, None),
+    };
+    let ok = base.len() == 24
+        && base.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && suffix.is_none_or(|w| w == "480" || w == "1200")
         && matches!(ext, "png" | "jpg" | "gif" | "webp");
     ok.then_some(ext)
 }
@@ -221,6 +285,9 @@ pub async fn remove(State(state): State<AppState>, jar: CookieJar, Path(id): Pat
     if let Some(p) = path {
         if valid_name(&p).is_some() {
             let _ = tokio::fs::remove_file(state.uploads_dir.join(&p)).await;
+            for tw in THUMB_WIDTHS {
+                let _ = tokio::fs::remove_file(state.uploads_dir.join(thumb_name(&p, tw))).await;
+            }
         }
         if let Err(e) = sqlx::query("DELETE FROM media WHERE id = ?").bind(id).execute(&state.pool).await {
             return server_error(e);
@@ -236,6 +303,8 @@ mod tests {
     #[test]
     fn name_validation() {
         assert!(valid_name("0123456789abcdef01234567.png").is_some());
+        assert!(valid_name("0123456789abcdef01234567-w480.jpg").is_some());
+        assert!(valid_name("0123456789abcdef01234567-w999.jpg").is_none());
         assert!(valid_name("../etc/passwd").is_none());
         assert!(valid_name("0123456789abcdef01234567.php").is_none());
         assert!(valid_name("0123456789ABCDEF01234567.png").is_none());
@@ -245,5 +314,23 @@ mod tests {
     fn rejects_non_images() {
         assert!(process_image(b"<?php echo 1; ?>").is_err());
         assert!(process_image(b"GIF89a").is_err());
+    }
+
+    #[test]
+    fn makes_thumbnails_and_strips_to_png() {
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(1300, 50, image::Rgb([1, 2, 3])))
+            .write_to(&mut std::io::Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+        let p = process_image(&png).unwrap();
+        assert_eq!((p.ext, p.width, p.height), ("png", 1300, 50));
+        assert_eq!(p.thumbs.iter().map(|t| t.0).collect::<Vec<_>>(), vec![480, 1200]);
+        let small = process_image(&{
+            let mut b = Vec::new();
+            image::DynamicImage::ImageRgb8(image::RgbImage::new(100, 100)).write_to(&mut std::io::Cursor::new(&mut b), ImageFormat::Png).unwrap();
+            b
+        })
+        .unwrap();
+        assert!(small.thumbs.is_empty(), "gambar kecil tidak perlu thumbnail");
     }
 }

@@ -4,8 +4,8 @@ use tracing_subscriber::EnvFilter;
 const USAGE: &str = "Penggunaan:
   web [serve]                                  jalankan server
   web install --title T --login L --email E    pasang tanpa browser (kata sandi dari env CMS_ADMIN_PASSWORD)
-  web import-wp <url>                          impor dari WordPress lewat REST API
-  web import-wxr <berkas.xml>                  impor dari berkas ekspor WordPress (WXR)";
+  web import-wp <url> [--limit N] [--no-media]  impor dari WordPress lewat REST API (+ komentar, gambar)
+  web import-wxr <berkas.xml> [--no-media]     impor dari berkas ekspor WordPress (WXR)";
 
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
@@ -46,9 +46,11 @@ async fn main() -> Result<()> {
         }
         Some("import-wp") => {
             let url = args.get(1).context(USAGE)?;
-            let items = web::import::fetch_wp(url).await?;
+            let limit = flag(&args, "--limit").and_then(|v| v.parse().ok());
+            let items = web::import::fetch_wp(url, limit).await?;
             println!("Diambil {} item dari {url}", items.len());
-            report(web::import::run_import(&pool, &items, first_admin(&pool).await?).await?);
+            let media = media_ctx(&args, Some(url.as_str()))?;
+            report(web::import::run_import(&pool, &items, first_admin(&pool).await?, media.as_ref()).await?);
             Ok(())
         }
         Some("import-wxr") => {
@@ -56,15 +58,33 @@ async fn main() -> Result<()> {
             let xml = std::fs::read_to_string(path).with_context(|| format!("tidak bisa membaca {path}"))?;
             let items = web::import::parse_wxr(&xml)?;
             println!("Terbaca {} item dari {path}", items.len());
-            report(web::import::run_import(&pool, &items, first_admin(&pool).await?).await?);
+            let site = web::import::wxr_site_url(&xml);
+            let media = media_ctx(&args, site.as_deref())?;
+            report(web::import::run_import(&pool, &items, first_admin(&pool).await?, media.as_ref()).await?);
             Ok(())
         }
         _ => bail!("{USAGE}"),
     }
 }
 
+/// Konteks unduh gambar; nonaktif dengan `--no-media` atau bila alamat situs sumber tidak diketahui.
+fn media_ctx(args: &[String], site: Option<&str>) -> Result<Option<web::import::MediaCtx>> {
+    if args.iter().any(|a| a == "--no-media") {
+        return Ok(None);
+    }
+    let Some(site) = site else {
+        println!("Alamat situs sumber tidak diketahui; gambar tidak diunduh.");
+        return Ok(None);
+    };
+    let dir = std::env::var("UPLOADS_DIR").unwrap_or_else(|_| "data/uploads".into());
+    Ok(Some(web::import::MediaCtx::new(site, dir)?))
+}
+
 fn report(r: web::import::Report) {
-    println!("Dibuat: {}, dilewati (slug sudah ada): {}, redirect 301: {}", r.created, r.skipped, r.redirects);
+    println!(
+        "Dibuat: {}, dilewati (slug sudah ada): {}, redirect 301: {}, komentar: {}, gambar diunduh: {}",
+        r.created, r.skipped, r.redirects, r.comments, r.media
+    );
 }
 
 async fn serve(pool: db::SqlitePool) -> Result<()> {
