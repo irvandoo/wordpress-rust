@@ -19,13 +19,14 @@ Axum 0.8, Askama 0.14, SQLx 0.8 + SQLite (WAL), Argon2id, sesi sendiri (token ac
 | SEO: canonical, meta, Open Graph, JSON-LD, sitemap, robots, RSS | Selesai |
 | Redirect 301 otomatis saat slug berubah dan saat impor WordPress | Selesai |
 | API JSON `/api/v1/*` (GET publik) + OpenAPI `/api/v1/openapi.json` (CORS GET) | Selesai |
-| Impor WordPress: `web import-wp <url>` (REST) dan `web import-wxr <file>` | Selesai (REST langsung belum diuji ke situs nyata) |
+| Impor WordPress: `web import-wp <url> [--limit N] [--no-media]` dan `web import-wxr <file>`; membawa komentar disetujui dan mengunduh gambar situs sumber | Selesai; REST diuji ke situs WordPress nyata (5 item) |
+| Thumbnail 480/1200 px untuk PNG/JPEG (otomatis pada unggahan dan impor) | Selesai |
+| Pembatas kecepatan per-IP (login, install, komentar, API), sandi lemah ditolak, timeout 30 dtk, HSTS di HTTPS, pembersihan sesi per jam | Selesai |
 | Pembersihan shortcode/page builder saat impor | Selesai |
 | API tulis (POST/PUT/DELETE) dengan token Bearer, dikelola di `/admin/tokens` (token disimpan sebagai hash) | Selesai |
 | Tampilan publik memakai token desain Ipsum (palet, mode gelap otomatis, tanpa font eksternal) | Selesai |
-| Dockerfile (non-root, volume `data/`) dan GitHub Actions (tes, clippy, cargo-audit) | Selesai (Docker belum diuji build) |
-| Konversi WebP/AVIF lossy, thumbnail multi-ukuran | Belum |
-| Impor komentar dan media dari WordPress | Belum |
+| Dockerfile (non-root, volume `data/`) dan GitHub Actions (tes, clippy, cargo-audit) | CI hijau; build Docker belum berhasil diverifikasi (engine Docker berhenti saat kompilasi) |
+| WebP/AVIF lossy | Belum (crate `image` hanya menulis WebP lossless; AVIF lambat, perlu antrean latar) |
 
 ## Cara kerja installer
 Sebelum terpasang, semua route kecuali `/install`, `/health`, dan CSS diarahkan ke `/install`. Pemasangan mengklaim baris `options.installed` di dalam transaksi, sehingga hanya satu permintaan yang berhasil; sesudahnya `/install` mengembalikan 403 dan GET mengarah ke `/login`.
@@ -60,10 +61,13 @@ cd rust
 cargo run -p web          # http://127.0.0.1:3000/install
 cargo test --workspace
 ```
-Env: `UPLOADS_DIR` (default `data/uploads`), `SITE_URL` (dipakai canonical, sitemap, RSS), `DATABASE_URL` (default `sqlite://data/cms.db`), `BIND_ADDR`, `COOKIE_SECURE=1` di belakang HTTPS. Folder `data/` dan `target/` tidak masuk git.
+Env: `TRUST_PROXY=1` (percayai `X-Forwarded-For` dari satu reverse proxy; jangan aktifkan bila server terbuka langsung), `UPLOADS_DIR` (default `data/uploads`), `SITE_URL` (dipakai canonical, sitemap, RSS), `DATABASE_URL` (default `sqlite://data/cms.db`), `BIND_ADDR`, `COOKIE_SECURE=1` di belakang HTTPS. Folder `data/` dan `target/` tidak masuk git.
 
 ## Toolchain lokal
 Rust terpasang di `D:\installed\dev\rust` tanpa mengubah PATH. Set `CARGO_HOME=D:/installed/dev/rust/cargo` dan `RUSTUP_HOME=D:/installed/dev/rust/rustup`, lalu jalankan `$CARGO_HOME/bin/cargo`.
 
 ## Keterbatasan
-Pembatas login hanya per nama pengguna dan hilang saat restart; untuk produksi tambahkan pembatas per-IP di reverse proxy. Pasang di belakang HTTPS dan set `COOKIE_SECURE=1`.
+- Pembatas kecepatan ada dalam memori dan hilang saat restart; untuk beberapa instance gunakan pembatas di proxy.
+- Gambar impor hanya diunduh dari host yang sama dengan situs sumber (gambar di CDN lain tetap menunjuk ke URL aslinya).
+- Komentar hasil impor tidak punya email (REST WordPress tidak membukanya).
+- Pasang di belakang HTTPS dan set `COOKIE_SECURE=1`.
