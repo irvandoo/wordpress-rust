@@ -145,3 +145,168 @@ async fn login_is_rate_limited() {
     assert!(state.limiter.is_locked("admin"));
     assert!(!state.limiter.is_locked("lain"));
 }
+
+// ---------- konten ----------
+
+/// Memasang situs dan login; mengembalikan header Cookie sesi.
+async fn install_and_login(app: &Router) -> String {
+    let res = app.clone().oneshot(Request::get("/install").body(Body::empty()).unwrap()).await.unwrap();
+    let ck = cookies(&res);
+    let csrf = csrf_from(&ck);
+    let body = format!(
+        "csrf={csrf}&site_title=Blog+Uji&login=admin&email=a%40b.co&password=kata-sandi-panjang&password2=kata-sandi-panjang"
+    );
+    app.clone().oneshot(form(Request::builder().uri("/install"), &ck, body)).await.unwrap();
+    let res = app.clone().oneshot(Request::get("/login").body(Body::empty()).unwrap()).await.unwrap();
+    let ck = cookies(&res);
+    let csrf = csrf_from(&ck);
+    let res = app
+        .clone()
+        .oneshot(form(Request::builder().uri("/login"), &ck, format!("csrf={csrf}&login=admin&password=kata-sandi-panjang")))
+        .await
+        .unwrap();
+    cookies(&res)
+}
+
+/// GET form admin untuk mendapatkan token CSRF; mengembalikan (cookie gabungan, csrf).
+async fn csrf_for(app: &Router, uri: &str, session: &str) -> (String, String) {
+    let res = app
+        .clone()
+        .oneshot(Request::get(uri).header(header::COOKIE, session).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "GET {uri}");
+    let both = format!("{session}; {}", cookies(&res));
+    let csrf = csrf_from(&both.replace("cms_csrf=", "cms_csrf=")); // ambil nilai terakhir
+    (both, csrf)
+}
+
+fn enc(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+async fn get(app: &Router, uri: &str) -> (StatusCode, axum::http::HeaderMap, String) {
+    let res = app.clone().oneshot(Request::get(uri).body(Body::empty()).unwrap()).await.unwrap();
+    let (status, headers) = (res.status(), res.headers().clone());
+    (status, headers, text(res).await)
+}
+
+#[tokio::test]
+async fn content_publish_flow() {
+    let pool = db::connect("sqlite::memory:").await.unwrap();
+    let app = router(AppState::new(pool.clone(), false).await.unwrap().with_site_url("https://contoh.id/"));
+    let session = install_and_login(&app).await;
+
+    // Tanpa login, admin konten diarahkan ke /login
+    let (st, h, _) = get(&app, "/admin/posts").await;
+    assert_eq!((st, h[header::LOCATION].to_str().unwrap()), (StatusCode::SEE_OTHER, "/login"));
+
+    // Buat post terbit dengan HTML berbahaya
+    let (ck, csrf) = csrf_for(&app, "/admin/posts/new", &session).await;
+    let md = "# Halo\n\n<script>alert(1)</script>\n\nIsi **tebal** pertama.";
+    let body = format!("csrf={csrf}&title={}&slug=&status=published&body_md={}", enc("Judul Satu"), enc(md));
+    let res = app.clone().oneshot(form(Request::builder().uri("/admin/posts/new"), &ck, body)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+
+    // Draf tidak tampil di publik
+    let (ck, csrf) = csrf_for(&app, "/admin/posts/new", &session).await;
+    let body = format!("csrf={csrf}&title={}&slug=&status=draft&body_md=rahasia", enc("Draf Rahasia"));
+    app.clone().oneshot(form(Request::builder().uri("/admin/posts/new"), &ck, body)).await.unwrap();
+
+    // Halaman statis
+    let (ck, csrf) = csrf_for(&app, "/admin/pages/new", &session).await;
+    let body = format!("csrf={csrf}&title=Tentang&slug=&status=published&body_md={}", enc("Tentang kami"));
+    app.clone().oneshot(form(Request::builder().uri("/admin/pages/new"), &ck, body)).await.unwrap();
+
+    // Daftar admin menampilkan keduanya
+    let res = app.clone().oneshot(Request::get("/admin/posts").header(header::COOKIE, &session).body(Body::empty()).unwrap()).await.unwrap();
+    let list = text(res).await;
+    assert!(list.contains("Judul Satu") && list.contains("Draf Rahasia"));
+
+    // Publik
+    let (st, h, page) = get(&app, "/judul-satu").await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(page.contains("<h1>Judul Satu</h1>") && page.contains("<strong>tebal</strong>"));
+    assert!(!page.contains("<script>alert"), "HTML berbahaya harus dibuang");
+    assert!(page.contains("rel=\"canonical\" href=\"https://contoh.id/judul-satu\""));
+    assert!(page.contains("application/ld+json") && page.contains("BlogPosting"));
+    assert!(!h.contains_key(header::CACHE_CONTROL), "halaman publik boleh di-cache");
+
+    assert_eq!(get(&app, "/draf-rahasia").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(get(&app, "/tentang").await.0, StatusCode::OK);
+
+    let (_, _, home) = get(&app, "/").await;
+    assert!(home.contains("Judul Satu") && !home.contains("Draf Rahasia"));
+    assert!(home.contains("/tentang"), "menu memuat halaman terbit");
+
+    let (_, _, sm) = get(&app, "/sitemap.xml").await;
+    assert!(sm.contains("<loc>https://contoh.id/judul-satu</loc>") && !sm.contains("draf-rahasia"));
+    let (_, _, rss) = get(&app, "/feed.xml").await;
+    assert!(rss.contains("<title>Judul Satu</title>") && rss.contains("<pubDate>"));
+    let (_, _, robots) = get(&app, "/robots.txt").await;
+    assert!(robots.contains("Sitemap: https://contoh.id/sitemap.xml"));
+
+    // Ganti slug -> redirect 301 dari slug lama
+    let id: i64 = sqlx::query_scalar("SELECT id FROM posts WHERE slug = 'judul-satu'").fetch_one(&pool).await.unwrap();
+    let (ck, csrf) = csrf_for(&app, &format!("/admin/posts/{id}"), &session).await;
+    let body = format!("csrf={csrf}&title={}&slug=judul-baru&status=published&body_md=isi", enc("Judul Satu"));
+    app.clone().oneshot(form(Request::builder().uri(format!("/admin/posts/{id}")), &ck, body)).await.unwrap();
+    let (st, h, _) = get(&app, "/judul-satu").await;
+    assert_eq!((st, h[header::LOCATION].to_str().unwrap()), (StatusCode::MOVED_PERMANENTLY, "/judul-baru"));
+    assert_eq!(get(&app, "/judul-baru").await.0, StatusCode::OK);
+
+    // Slug dicadangkan tidak boleh dipakai
+    let (ck, csrf) = csrf_for(&app, "/admin/posts/new", &session).await;
+    let body = format!("csrf={csrf}&title=Admin&slug=admin&status=published&body_md=x");
+    app.clone().oneshot(form(Request::builder().uri("/admin/posts/new"), &ck, body)).await.unwrap();
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM posts WHERE slug = 'admin'").fetch_one(&pool).await.unwrap();
+    assert_eq!(n, 0);
+
+    // CSRF salah ditolak, hapus berhasil
+    let (ck, csrf) = csrf_for(&app, &format!("/admin/posts/{id}"), &session).await;
+    let bad = form(Request::builder().uri(format!("/admin/posts/{id}/delete")), &ck, "csrf=salah".into());
+    assert_eq!(app.clone().oneshot(bad).await.unwrap().status(), StatusCode::FORBIDDEN);
+    let del = form(Request::builder().uri(format!("/admin/posts/{id}/delete")), &ck, format!("csrf={csrf}"));
+    assert_eq!(app.clone().oneshot(del).await.unwrap().status(), StatusCode::SEE_OTHER);
+    assert_eq!(get(&app, "/judul-baru").await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn author_cannot_touch_pages_or_others_posts() {
+    let pool = db::connect("sqlite::memory:").await.unwrap();
+    let app = router(AppState::new(pool.clone(), false).await.unwrap());
+    let admin_session = install_and_login(&app).await;
+    let hash = crate::auth::hash_password("sandi-author-panjang".into()).await.unwrap();
+    sqlx::query("INSERT INTO users (login, email, password_hash, role) VALUES ('pena','p@b.co',?, 'author')")
+        .bind(hash)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Post milik admin
+    let (ck, csrf) = csrf_for(&app, "/admin/posts/new", &admin_session).await;
+    let body = format!("csrf={csrf}&title=Milik+Admin&slug=&status=published&body_md=x");
+    app.clone().oneshot(form(Request::builder().uri("/admin/posts/new"), &ck, body)).await.unwrap();
+    let id: i64 = sqlx::query_scalar("SELECT id FROM posts WHERE slug = 'milik-admin'").fetch_one(&pool).await.unwrap();
+
+    // Login sebagai author
+    let res = app.clone().oneshot(Request::get("/login").body(Body::empty()).unwrap()).await.unwrap();
+    let ck = cookies(&res);
+    let csrf = csrf_from(&ck);
+    let res = app
+        .clone()
+        .oneshot(form(Request::builder().uri("/login"), &ck, format!("csrf={csrf}&login=pena&password=sandi-author-panjang")))
+        .await
+        .unwrap();
+    let author = cookies(&res);
+
+    let r = |uri: String| Request::get(uri).header(header::COOKIE, &author).body(Body::empty()).unwrap();
+    assert_eq!(app.clone().oneshot(r("/admin/pages".into())).await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(app.clone().oneshot(r(format!("/admin/posts/{id}"))).await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(app.clone().oneshot(r("/admin/posts/new".into())).await.unwrap().status(), StatusCode::OK);
+}

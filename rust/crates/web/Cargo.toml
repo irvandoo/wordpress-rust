@@ -12,6 +12,9 @@ axum.workspace = true
 axum-extra.workspace = true
 rand_core.workspace = true
 time.workspace = true
+ammonia.workspace = true
+pulldown-cmark.workspace = true
+serde_json.workspace = true
 db = { path = "../db" }
 serde.workspace = true
 sha2.workspace = true

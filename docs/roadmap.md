@@ -10,3 +10,5 @@
 | 3 | Tema anak untuk kustomisasi | Terbuka |
 | 4 | Hardening dan backup terjadwal ([security.md](security.md), [runbook.md](runbook.md)) | Terbuka |
 | 4 | Tes otomatis dan phpcs ([testing.md](testing.md)) | Terbuka |
+| 2 | CMS Rust: kategori/tag, komentar, media, pencarian | Terbuka |
+| 2 | CMS Rust: REST API + OpenAPI, impor WordPress, CLI install | Terbuka |

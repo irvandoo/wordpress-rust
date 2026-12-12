@@ -1,7 +1,10 @@
 //! Router HTTP (Axum): installer, login, dan area admin.
 
 pub mod auth;
+mod admin;
+mod content;
 mod pages;
+mod public;
 
 use axum::{
     Router,
@@ -21,6 +24,8 @@ pub struct AppState {
     pub limiter: Arc<auth::LoginLimiter>,
     /// Tandai cookie `Secure` (aktifkan di belakang HTTPS).
     pub secure_cookies: bool,
+    /// URL dasar situs (tanpa garis miring akhir), dipakai untuk canonical, sitemap, dan RSS.
+    pub site_url: String,
 }
 
 impl AppState {
@@ -35,7 +40,13 @@ impl AppState {
             installed: Arc::new(AtomicBool::new(installed)),
             limiter: Arc::new(auth::LoginLimiter::default()),
             secure_cookies,
+            site_url: "http://localhost:3000".into(),
         })
+    }
+
+    pub fn with_site_url(mut self, url: &str) -> Self {
+        self.site_url = url.trim_end_matches('/').to_string();
+        self
     }
 
     pub fn is_installed(&self) -> bool {
@@ -54,6 +65,7 @@ async fn require_install(State(state): State<AppState>, req: Request, next: Next
 }
 
 async fn security_headers(req: Request, next: Next) -> Response {
+    let private = ["/admin", "/login", "/logout", "/install"].iter().any(|p| req.uri().path().starts_with(p));
     let mut res = next.run(req).await;
     let h = res.headers_mut();
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
@@ -61,9 +73,11 @@ async fn security_headers(req: Request, next: Next) -> Response {
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
     h.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"),
+        HeaderValue::from_static("default-src 'self'; img-src 'self' data: https:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"),
     );
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if private {
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     res
 }
 
@@ -74,8 +88,16 @@ pub fn router(state: AppState) -> Router {
         .route("/install", get(pages::install_get).post(pages::install_post))
         .route("/login", get(pages::login_get).post(pages::login_post))
         .route("/logout", post(pages::logout_post))
-        .route("/", get(pages::home))
+        .route("/", get(public::home))
+        .route("/feed.xml", get(public::feed))
+        .route("/sitemap.xml", get(public::sitemap))
+        .route("/robots.txt", get(public::robots))
         .route("/admin", get(pages::admin))
+        .route("/admin/{kind}", get(admin::list))
+        .route("/admin/{kind}/new", get(admin::new_get).post(admin::new_post))
+        .route("/admin/{kind}/{id}", get(admin::edit_get).post(admin::edit_post))
+        .route("/admin/{kind}/{id}/delete", post(admin::delete_post))
+        .fallback(public::fallback)
         .layer(middleware::from_fn_with_state(state.clone(), require_install))
         .layer(middleware::from_fn(security_headers))
         .layer(CompressionLayer::new())

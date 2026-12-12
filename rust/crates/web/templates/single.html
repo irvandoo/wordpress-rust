@@ -1,0 +1,15 @@
+{% extends "public_base.html" %}
+{% block title %}{{ title }} - {{ site.title }}{% endblock %}
+{% block head %}<meta name="description" content="{{ description }}">
+<link rel="canonical" href="{{ canonical }}">
+<meta property="og:title" content="{{ title }}">
+<meta property="og:description" content="{{ description }}">
+<meta property="og:type" content="{% if is_post %}article{% else %}website{% endif %}">
+{% if is_post %}<script type="application/ld+json">{{ json_ld|safe }}</script>{% endif %}{% endblock %}
+{% block content %}
+<article>
+<h1>{{ title }}</h1>
+{% if is_post %}<p class="meta"><time datetime="{{ date }}">{{ date }}</time></p>{% endif %}
+<div class="prose">{{ body_html|safe }}</div>
+</article>
+{% endblock %}

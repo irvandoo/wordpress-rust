@@ -41,7 +41,7 @@ struct AdminPage<'a> {
     role: &'a str,
 }
 
-fn html<T: Template>(t: T) -> Response {
+pub(crate) fn html<T: Template>(t: T) -> Response {
     match t.render() {
         Ok(body) => Html(body).into_response(),
         Err(e) => {
@@ -51,14 +51,14 @@ fn html<T: Template>(t: T) -> Response {
     }
 }
 
-fn server_error(e: impl std::fmt::Display) -> Response {
+pub(crate) fn server_error(e: impl std::fmt::Display) -> Response {
     tracing::error!("{e}");
     (StatusCode::INTERNAL_SERVER_ERROR, "Terjadi kesalahan pada server.").into_response()
 }
 
 // ---------- cookie / CSRF ----------
 
-fn cookie(state: &AppState, name: &'static str, value: String, max_age_secs: i64) -> Cookie<'static> {
+pub(crate) fn cookie(state: &AppState, name: &'static str, value: String, max_age_secs: i64) -> Cookie<'static> {
     Cookie::build((name, value))
         .path("/")
         .http_only(true)
@@ -73,17 +73,17 @@ fn time_secs(s: i64) -> time::Duration {
 }
 
 /// Mengeluarkan token CSRF baru (double-submit cookie).
-fn issue_csrf(state: &AppState, jar: CookieJar) -> (CookieJar, String) {
+pub(crate) fn issue_csrf(state: &AppState, jar: CookieJar) -> (CookieJar, String) {
     let token = auth::random_token();
     (jar.add(cookie(state, auth::CSRF_COOKIE, token.clone(), 3600)), token)
 }
 
-fn csrf_ok(jar: &CookieJar, submitted: &str) -> bool {
+pub(crate) fn csrf_ok(jar: &CookieJar, submitted: &str) -> bool {
     jar.get(auth::CSRF_COOKIE)
         .is_some_and(|c| !submitted.is_empty() && auth::constant_eq(c.value(), submitted))
 }
 
-async fn site_title(state: &AppState) -> String {
+pub(crate) async fn site_title(state: &AppState) -> String {
     sqlx::query_scalar::<_, String>("SELECT value FROM options WHERE name = 'site_title'")
         .fetch_optional(&state.pool)
         .await
@@ -112,17 +112,7 @@ pub async fn style() -> impl IntoResponse {
     )
 }
 
-pub async fn home(State(state): State<AppState>) -> Response {
-    let title = site_title(&state).await;
-    let body = format!(
-        "<!doctype html><meta charset=utf-8><title>{t}</title><link rel=stylesheet href=/static/style.css>\
-         <main class=card><h1>{t}</h1><p>Situs berjalan. <a href=/login>Masuk</a></p></main>",
-        t = escape(&title)
-    );
-    Html(body).into_response()
-}
-
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
@@ -311,12 +301,15 @@ pub struct LogoutForm {
 
 // ---------- admin ----------
 
-pub async fn admin(State(state): State<AppState>, jar: CookieJar) -> Response {
-    let user = match jar.get(auth::SESSION_COOKIE) {
+pub(crate) async fn current_user(state: &AppState, jar: &CookieJar) -> Option<auth::CurrentUser> {
+    match jar.get(auth::SESSION_COOKIE) {
         Some(c) => auth::user_for_session(&state.pool, c.value()).await,
         None => None,
-    };
-    let Some(user) = user else {
+    }
+}
+
+pub async fn admin(State(state): State<AppState>, jar: CookieJar) -> Response {
+    let Some(user) = current_user(&state, &jar).await else {
         return Redirect::to("/login").into_response();
     };
     let title = site_title(&state).await;

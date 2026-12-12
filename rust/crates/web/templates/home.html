@@ -1,0 +1,17 @@
+{% extends "public_base.html" %}
+{% block head %}<meta name="description" content="{{ site.title }}">
+<link rel="canonical" href="{{ canonical }}">{% endblock %}
+{% block content %}
+{% if posts.is_empty() %}<p class="hint">Belum ada tulisan.</p>{% endif %}
+{% for p in posts %}
+<article class="item">
+<h2><a href="/{{ p.slug }}">{{ p.title }}</a></h2>
+<p class="meta"><time datetime="{{ p.date }}">{{ p.date }}</time></p>
+<p>{{ p.excerpt }}</p>
+</article>
+{% endfor %}
+<nav class="pager">
+{% if let Some(n) = prev %}<a rel="prev" href="/?page={{ n }}">&larr; Lebih baru</a>{% endif %}
+{% if let Some(n) = next %}<a rel="next" href="/?page={{ n }}">Lebih lama &rarr;</a>{% endif %}
+</nav>
+{% endblock %}

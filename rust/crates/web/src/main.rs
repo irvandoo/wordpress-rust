@@ -13,7 +13,8 @@ async fn main() -> Result<()> {
     std::fs::create_dir_all("data")?;
 
     let pool = db::connect(&database_url).await?;
-    let state = web::AppState::new(pool, secure_cookies).await?;
+    let site_url = std::env::var("SITE_URL").unwrap_or_else(|_| format!("http://{addr}"));
+    let state = web::AppState::new(pool, secure_cookies).await?.with_site_url(&site_url);
     if !state.is_installed() {
         tracing::info!("belum terpasang: buka http://{addr}/install");
     }
