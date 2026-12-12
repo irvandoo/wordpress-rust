@@ -6,6 +6,7 @@ use sqlx::SqlitePool;
 /// Slug yang tidak boleh dipakai karena bentrok dengan route aplikasi.
 const RESERVED: &[&str] = &[
     "admin", "login", "logout", "install", "health", "static", "feed.xml", "sitemap.xml", "robots.txt", "api",
+    "category", "tag", "search", "uploads", "comment", "media",
 ];
 
 /// Mengubah teks menjadi slug ASCII huruf kecil dengan tanda hubung.

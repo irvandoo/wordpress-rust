@@ -1,10 +1,10 @@
 //! Situs publik: beranda, halaman tunggal, redirect 301, RSS, sitemap, dan robots.txt.
 
 use crate::pages::{escape, html, server_error};
-use crate::{AppState, content};
+use crate::{AppState, content, terms};
 use askama::Template;
 use axum::{
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::{HeaderValue, Method, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
@@ -14,16 +14,25 @@ const PAGE_SIZE: i64 = 10;
 const PUBLISHED: &str = "status = 'published' AND published_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 
 pub struct NavItem {
-    title: String,
-    slug: String,
+    pub title: String,
+    pub slug: String,
 }
 
 pub struct Site {
-    title: String,
-    nav: Vec<NavItem>,
+    pub title: String,
+    pub nav: Vec<NavItem>,
 }
 
-async fn site(state: &AppState) -> Result<Site, sqlx::Error> {
+impl Site {
+    pub fn clone_for(other: &Site) -> Site {
+        Site {
+            title: other.title.clone(),
+            nav: other.nav.iter().map(|n| NavItem { title: n.title.clone(), slug: n.slug.clone() }).collect(),
+        }
+    }
+}
+
+pub(crate) async fn site(state: &AppState) -> Result<Site, sqlx::Error> {
     let title = crate::pages::site_title(state).await;
     let nav: Vec<(String, String)> = sqlx::query_as(&format!(
         "SELECT title, slug FROM posts WHERE kind = 'page' AND {PUBLISHED} ORDER BY title LIMIT 12"
@@ -44,10 +53,20 @@ pub struct PostItem {
 #[template(path = "home.html")]
 struct HomePage {
     site: Site,
+    heading: Option<String>,
+    query: String,
     posts: Vec<PostItem>,
     prev: Option<i64>,
     next: Option<i64>,
+    pager_base: String,
     canonical: String,
+    noindex: bool,
+}
+
+pub struct CommentItem {
+    author: String,
+    body: String,
+    date: String,
 }
 
 #[derive(Template)]
@@ -61,6 +80,10 @@ struct SinglePage {
     description: String,
     canonical: String,
     json_ld: String,
+    post_id: i64,
+    categories: Vec<(String, String)>,
+    tags: Vec<(String, String)>,
+    comments: Vec<CommentItem>,
 }
 
 #[derive(Template)]
@@ -72,6 +95,27 @@ struct NotFoundPage {
 #[derive(Deserialize)]
 pub struct PageQuery {
     page: Option<i64>,
+    q: Option<String>,
+}
+
+/// Penyaring daftar: semua post, satu term, atau pencarian.
+enum Filter {
+    All,
+    Term { taxonomy: &'static str, slug: String },
+    Search(String),
+}
+
+fn url_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn like_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
 }
 
 fn day(iso: &str) -> String {
@@ -79,16 +123,78 @@ fn day(iso: &str) -> String {
 }
 
 pub async fn home(State(state): State<AppState>, Query(q): Query<PageQuery>) -> Response {
-    let page = q.page.unwrap_or(1).clamp(1, 10_000);
-    let rows: Vec<(String, String, String, String)> = match sqlx::query_as(&format!(
-        "SELECT title, slug, published_at, body_md FROM posts WHERE kind = 'post' AND {PUBLISHED}
-         ORDER BY published_at DESC LIMIT ? OFFSET ?"
-    ))
-    .bind(PAGE_SIZE + 1)
-    .bind((page - 1) * PAGE_SIZE)
-    .fetch_all(&state.pool)
-    .await
-    {
+    listing(&state, Filter::All, q.page.unwrap_or(1), None, "/?".into(), "/".into(), false).await
+}
+
+pub async fn category(State(state): State<AppState>, Path(slug): Path<String>, Query(q): Query<PageQuery>) -> Response {
+    term_archive(&state, "category", slug, q.page.unwrap_or(1)).await
+}
+
+pub async fn tag(State(state): State<AppState>, Path(slug): Path<String>, Query(q): Query<PageQuery>) -> Response {
+    term_archive(&state, "tag", slug, q.page.unwrap_or(1)).await
+}
+
+async fn term_archive(state: &AppState, taxonomy: &'static str, slug: String, page: i64) -> Response {
+    let name: Option<String> = sqlx::query_scalar("SELECT name FROM terms WHERE taxonomy = ? AND slug = ?")
+        .bind(taxonomy)
+        .bind(&slug)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten();
+    let Some(name) = name else { return not_found_page(state).await };
+    let label = if taxonomy == "category" { "Kategori" } else { "Tag" };
+    let path = format!("/{taxonomy}/{}", url_encode(&slug));
+    listing(state, Filter::Term { taxonomy, slug }, page, Some(format!("{label}: {name}")), format!("{path}?"), path, false).await
+}
+
+pub async fn search(State(state): State<AppState>, Query(q): Query<PageQuery>) -> Response {
+    let term: String = q.q.unwrap_or_default().trim().chars().take(100).collect();
+    if term.is_empty() {
+        return listing(&state, Filter::Search(String::new()), 1, Some("Cari".into()), "/search?".into(), "/search".into(), true).await;
+    }
+    let base = format!("/search?q={}&", url_encode(&term));
+    listing(&state, Filter::Search(term.clone()), q.page.unwrap_or(1), Some(format!("Hasil untuk: {term}")), base, "/search".into(), true).await
+}
+
+async fn listing(
+    state: &AppState,
+    filter: Filter,
+    page: i64,
+    heading: Option<String>,
+    pager_base: String,
+    canonical_path: String,
+    noindex: bool,
+) -> Response {
+    let page = page.clamp(1, 10_000);
+    let (join, cond) = match &filter {
+        Filter::All => ("", String::new()),
+        Filter::Term { .. } => (
+            "JOIN post_terms pt ON pt.post_id = posts.id JOIN terms t ON t.id = pt.term_id",
+            " AND t.taxonomy = ?1 AND t.slug = ?2".to_string(),
+        ),
+        Filter::Search(s) if s.is_empty() => ("", " AND 0".to_string()),
+        Filter::Search(_) => (
+            "",
+            " AND (posts.title LIKE ?1 ESCAPE '\\' OR posts.body_md LIKE ?1 ESCAPE '\\')".to_string(),
+        ),
+    };
+    let sql = format!(
+        "SELECT posts.title, posts.slug, posts.published_at, posts.body_md FROM posts {join}
+         WHERE posts.kind = 'post' AND posts.status = 'published'
+           AND posts.published_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now'){cond}
+         ORDER BY posts.published_at DESC LIMIT {limit} OFFSET {offset}",
+        limit = PAGE_SIZE + 1,
+        offset = (page - 1) * PAGE_SIZE,
+    );
+    let mut q = sqlx::query_as::<_, (String, String, String, String)>(&sql);
+    match &filter {
+        Filter::All => {}
+        Filter::Term { taxonomy, slug } => q = q.bind(*taxonomy).bind(slug.clone()),
+        Filter::Search(s) if s.is_empty() => {}
+        Filter::Search(s) => q = q.bind(format!("%{}%", like_escape(s))),
+    }
+    let rows = match q.fetch_all(&state.pool).await {
         Ok(r) => r,
         Err(e) => return server_error(e),
     };
@@ -98,18 +204,41 @@ pub async fn home(State(state): State<AppState>, Query(q): Query<PageQuery>) -> 
         .take(PAGE_SIZE as usize)
         .map(|(title, slug, date, md)| PostItem { title, slug, date: day(&date), excerpt: content::excerpt(&md, 220) })
         .collect();
-    let site = match site(&state).await {
+    let site = match site(state).await {
         Ok(s) => s,
         Err(e) => return server_error(e),
     };
-    let canonical = if page == 1 { format!("{}/", state.site_url) } else { format!("{}/?page={page}", state.site_url) };
+    let query = match &filter {
+        Filter::Search(s) => s.clone(),
+        _ => String::new(),
+    };
+    let canonical = if page == 1 {
+        format!("{}{}", state.site_url, canonical_path)
+    } else {
+        format!("{}{}{}page={page}", state.site_url, canonical_path, if canonical_path == "/" { "?" } else { "?" })
+    };
     html(HomePage {
         site,
+        heading,
+        query,
         posts,
         prev: (page > 1).then_some(page - 1),
         next: has_next.then_some(page + 1),
+        pager_base,
         canonical,
+        noindex,
     })
+}
+
+async fn not_found_page(state: &AppState) -> Response {
+    match site(state).await {
+        Ok(site) => {
+            let mut res = html(NotFoundPage { site });
+            *res.status_mut() = StatusCode::NOT_FOUND;
+            res
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /// Fallback: slug post/halaman terbit, lalu redirect 301, selain itu 404.
@@ -121,8 +250,8 @@ pub async fn fallback(State(state): State<AppState>, method: Method, uri: Uri) -
     let slug = path.trim_start_matches('/');
 
     if !slug.is_empty() && !slug.contains('/') {
-        let row: Option<(String, String, String, String, String, String)> = match sqlx::query_as(&format!(
-            "SELECT kind, title, body_html, body_md, published_at, updated_at FROM posts WHERE slug = ? AND {PUBLISHED}"
+        let row: Option<(i64, String, String, String, String, String, String)> = match sqlx::query_as(&format!(
+            "SELECT id, kind, title, body_html, body_md, published_at, updated_at FROM posts WHERE slug = ? AND {PUBLISHED}"
         ))
         .bind(slug)
         .fetch_optional(&state.pool)
@@ -131,7 +260,7 @@ pub async fn fallback(State(state): State<AppState>, method: Method, uri: Uri) -
             Ok(r) => r,
             Err(e) => return server_error(e),
         };
-        if let Some((kind, title, body_html, body_md, published, updated)) = row {
+        if let Some((post_id, kind, title, body_html, body_md, published, updated)) = row {
             let site = match site(&state).await {
                 Ok(s) => s,
                 Err(e) => return server_error(e),
@@ -154,6 +283,23 @@ pub async fn fallback(State(state): State<AppState>, method: Method, uri: Uri) -
             } else {
                 String::new()
             };
+            let (categories, tags, comments) = if is_post {
+                let rows: Vec<(String, String, String)> = sqlx::query_as(
+                    "SELECT author, body, created_at FROM comments WHERE post_id = ? AND status = 'approved'
+                     ORDER BY created_at LIMIT 200",
+                )
+                .bind(post_id)
+                .fetch_all(&state.pool)
+                .await
+                .unwrap_or_default();
+                (
+                    terms::terms_for(&state.pool, post_id, "category").await,
+                    terms::terms_for(&state.pool, post_id, "tag").await,
+                    rows.into_iter().map(|(author, body, d)| CommentItem { author, body, date: day(&d) }).collect(),
+                )
+            } else {
+                (Vec::new(), Vec::new(), Vec::new())
+            };
             return html(SinglePage {
                 site,
                 title,
@@ -163,6 +309,10 @@ pub async fn fallback(State(state): State<AppState>, method: Method, uri: Uri) -
                 description,
                 canonical,
                 json_ld,
+                post_id,
+                categories,
+                tags,
+                comments,
             });
         }
     }
@@ -182,14 +332,7 @@ pub async fn fallback(State(state): State<AppState>, method: Method, uri: Uri) -
         }
     }
 
-    match site(&state).await {
-        Ok(site) => {
-            let mut res = html(NotFoundPage { site });
-            *res.status_mut() = StatusCode::NOT_FOUND;
-            res
-        }
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
-    }
+    not_found_page(&state).await
 }
 
 pub async fn robots(State(state): State<AppState>) -> impl IntoResponse {

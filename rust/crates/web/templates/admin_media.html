@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Media{% endblock %}
+{% block cls %}wide{% endblock %}
+{% block content %}
+<h1>Media</h1>
+<p><a href="/admin">&larr; Dasbor</a></p>
+{% if let Some(e) = error %}<div class="err" role="alert">{{ e }}</div>{% endif %}
+<form method="post" action="/admin/media-upload" enctype="multipart/form-data">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label for="alt">Teks alternatif</label>
+<input id="alt" name="alt" maxlength="200">
+<label for="file">Gambar (PNG, JPEG, GIF, WebP; maks. 10 MB)</label>
+<input id="file" name="file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" required>
+<button type="submit">Unggah</button>
+</form>
+<table>
+<thead><tr><th>Berkas</th><th>Ukuran</th><th>Markdown</th><th></th></tr></thead>
+<tbody>
+{% for m in rows %}
+<tr><td><a href="{{ m.url }}"><img src="{{ m.url }}" alt="{{ m.alt }}" width="64" loading="lazy"></a></td>
+<td>{{ m.width }}x{{ m.height }}<br><span class="hint">{{ m.kb }} KB</span></td>
+<td><code>![{{ m.alt }}]({{ m.url }})</code></td>
+<td><form class="inline" method="post" action="/admin/media-remove/{{ m.id }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Hapus</button></form></td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% endblock %}

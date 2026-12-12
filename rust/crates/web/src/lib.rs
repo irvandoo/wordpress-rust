@@ -2,13 +2,16 @@
 
 pub mod auth;
 mod admin;
+mod comments;
 mod content;
+mod media;
 mod pages;
 mod public;
+mod terms;
 
 use axum::{
     Router,
-    extract::{Request, State},
+    extract::{DefaultBodyLimit, Request, State},
     http::{HeaderValue, header},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
@@ -26,6 +29,8 @@ pub struct AppState {
     pub secure_cookies: bool,
     /// URL dasar situs (tanpa garis miring akhir), dipakai untuk canonical, sitemap, dan RSS.
     pub site_url: String,
+    /// Folder penyimpanan unggahan media.
+    pub uploads_dir: std::path::PathBuf,
 }
 
 impl AppState {
@@ -41,11 +46,17 @@ impl AppState {
             limiter: Arc::new(auth::LoginLimiter::default()),
             secure_cookies,
             site_url: "http://localhost:3000".into(),
+            uploads_dir: "data/uploads".into(),
         })
     }
 
     pub fn with_site_url(mut self, url: &str) -> Self {
         self.site_url = url.trim_end_matches('/').to_string();
+        self
+    }
+
+    pub fn with_uploads_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        self.uploads_dir = dir.into();
         self
     }
 
@@ -89,10 +100,20 @@ pub fn router(state: AppState) -> Router {
         .route("/login", get(pages::login_get).post(pages::login_post))
         .route("/logout", post(pages::logout_post))
         .route("/", get(public::home))
+        .route("/category/{slug}", get(public::category))
+        .route("/tag/{slug}", get(public::tag))
+        .route("/search", get(public::search))
+        .route("/comment/{id}", get(comments::form_get).post(comments::form_post))
         .route("/feed.xml", get(public::feed))
         .route("/sitemap.xml", get(public::sitemap))
         .route("/robots.txt", get(public::robots))
         .route("/admin", get(pages::admin))
+        .route("/uploads/{name}", get(media::serve))
+        .route("/admin/media", get(media::list))
+        .route("/admin/media-upload", post(media::upload).layer(DefaultBodyLimit::max(12 * 1024 * 1024)))
+        .route("/admin/media-remove/{id}", post(media::remove))
+        .route("/admin/comments", get(comments::queue))
+        .route("/admin/moderate/{id}/{action}", post(comments::moderate))
         .route("/admin/{kind}", get(admin::list))
         .route("/admin/{kind}/new", get(admin::new_get).post(admin::new_post))
         .route("/admin/{kind}/{id}", get(admin::edit_get).post(admin::edit_post))

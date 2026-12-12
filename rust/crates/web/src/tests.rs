@@ -23,7 +23,7 @@ fn cookies(res: &Response<Body>) -> String {
 }
 
 async fn text(res: Response<Body>) -> String {
-    String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+    String::from_utf8_lossy(&res.into_body().collect().await.unwrap().to_bytes()).into_owned()
 }
 
 fn csrf_from(cookie_header: &str) -> String {
@@ -309,4 +309,136 @@ async fn author_cannot_touch_pages_or_others_posts() {
     assert_eq!(app.clone().oneshot(r("/admin/pages".into())).await.unwrap().status(), StatusCode::FORBIDDEN);
     assert_eq!(app.clone().oneshot(r(format!("/admin/posts/{id}"))).await.unwrap().status(), StatusCode::FORBIDDEN);
     assert_eq!(app.clone().oneshot(r("/admin/posts/new".into())).await.unwrap().status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn terms_search_and_comments() {
+    let pool = db::connect("sqlite::memory:").await.unwrap();
+    let app = router(AppState::new(pool.clone(), false).await.unwrap());
+    let session = install_and_login(&app).await;
+
+    let (ck, csrf) = csrf_for(&app, "/admin/posts/new", &session).await;
+    let body = format!(
+        "csrf={csrf}&title={}&slug=&status=published&categories={}&tags={}&body_md={}",
+        enc("Belajar Rust"), enc("Teknologi"), enc("rust, web"), enc("Rust itu cepat dan aman.")
+    );
+    app.clone().oneshot(form(Request::builder().uri("/admin/posts/new"), &ck, body)).await.unwrap();
+
+    // Arsip kategori dan tag
+    let (st, _, page) = get(&app, "/category/teknologi").await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(page.contains("Kategori: Teknologi") && page.contains("Belajar Rust"));
+    assert!(get(&app, "/tag/rust").await.2.contains("Belajar Rust"));
+    assert_eq!(get(&app, "/tag/tidak-ada").await.0, StatusCode::NOT_FOUND);
+    let (_, _, single) = get(&app, "/belajar-rust").await;
+    assert!(single.contains("/category/teknologi") && single.contains("#web"));
+
+    // Pencarian, termasuk karakter wildcard yang harus di-escape
+    assert!(get(&app, "/search?q=cepat").await.2.contains("Belajar Rust"));
+    assert!(!get(&app, "/search?q=%25").await.2.contains("Belajar Rust"));
+    let (_, _, empty) = get(&app, "/search?q=zzz").await;
+    assert!(!empty.contains("Belajar Rust") && empty.contains("noindex"));
+
+    // Komentar: kirim -> menunggu -> tidak tampil -> disetujui -> tampil
+    let id: i64 = sqlx::query_scalar("SELECT id FROM posts WHERE slug = 'belajar-rust'").fetch_one(&pool).await.unwrap();
+    let res = app.clone().oneshot(Request::get(format!("/comment/{id}")).body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let ck = cookies(&res);
+    let csrf = csrf_from(&ck);
+    let send = |extra: &str| {
+        form(
+            Request::builder().uri(format!("/comment/{id}")),
+            &ck,
+            format!("csrf={csrf}&author=Budi&email=budi%40contoh.id&body={}{extra}", enc("Mantap <b>sekali</b>")),
+        )
+    };
+    let res = app.clone().oneshot(send("&website=")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(text(res).await.contains("menunggu moderasi"));
+    assert!(!get(&app, "/belajar-rust").await.2.contains("Mantap"));
+
+    // Honeypot terisi => spam
+    app.clone().oneshot(send("&website=http%3A%2F%2Fspam.test")).await.unwrap();
+    let spam: i64 = sqlx::query_scalar("SELECT count(*) FROM comments WHERE status = 'spam'").fetch_one(&pool).await.unwrap();
+    assert_eq!(spam, 1);
+
+    // CSRF salah
+    let bad = form(Request::builder().uri(format!("/comment/{id}")), &ck, "csrf=x&author=a&email=a%40b.co&body=hai".into());
+    assert_eq!(app.clone().oneshot(bad).await.unwrap().status(), StatusCode::FORBIDDEN);
+
+    // Moderasi oleh admin
+    let (ck2, csrf2) = csrf_for(&app, "/admin/comments", &session).await;
+    let cid: i64 = sqlx::query_scalar("SELECT id FROM comments WHERE status = 'pending'").fetch_one(&pool).await.unwrap();
+    let ok = form(Request::builder().uri(format!("/admin/moderate/{cid}/approve")), &ck2, format!("csrf={csrf2}"));
+    assert_eq!(app.clone().oneshot(ok).await.unwrap().status(), StatusCode::SEE_OTHER);
+    let (_, _, single) = get(&app, "/belajar-rust").await;
+    assert!(!single.contains("<b>sekali"), "komentar tidak boleh memuat HTML mentah");
+    assert!(single.contains("Mantap &#60;b&#62;sekali"), "komentar harus di-escape");
+    assert!(single.contains("Komentar (1)"));
+}
+
+fn tiny_png() -> Vec<u8> {
+    let img = image::RgbImage::from_pixel(8, 6, image::Rgb([200, 30, 30]));
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+    out
+}
+
+fn multipart(csrf: &str, file_name: &str, data: &[u8]) -> (String, Vec<u8>) {
+    let b = "----cmsboundary";
+    let mut body = Vec::new();
+    for (name, val) in [("csrf", csrf), ("alt", "Gambar uji")] {
+        body.extend(format!("--{b}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{val}\r\n").bytes());
+    }
+    body.extend(format!("--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file_name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").bytes());
+    body.extend(data);
+    body.extend(format!("\r\n--{b}--\r\n").bytes());
+    (format!("multipart/form-data; boundary={b}"), body)
+}
+
+#[tokio::test]
+async fn media_upload_and_serve() {
+    let dir = std::env::temp_dir().join(format!("cms-test-{}", crate::auth::random_token()));
+    let pool = db::connect("sqlite::memory:").await.unwrap();
+    let app = router(AppState::new(pool.clone(), false).await.unwrap().with_uploads_dir(&dir));
+    let session = install_and_login(&app).await;
+    let (ck, csrf) = csrf_for(&app, "/admin/media", &session).await;
+
+    let send = |file: &str, data: &[u8], csrf: &str| {
+        let (ct, body) = multipart(csrf, file, data);
+        Request::post("/admin/media-upload")
+            .header(header::CONTENT_TYPE, ct)
+            .header(header::COOKIE, &ck)
+            .body(Body::from(body))
+            .unwrap()
+    };
+
+    // Bukan gambar (PHP berkedok .png) ditolak
+    let res = app.clone().oneshot(send("x.png", b"<?php system($_GET['c']); ?>", &csrf)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    // CSRF salah ditolak
+    let res = app.clone().oneshot(send("x.png", &tiny_png(), "salah")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    // Gambar valid
+    let res = app.clone().oneshot(send("foto.png", &tiny_png(), &csrf)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+
+    let (name, w, h): (String, i64, i64) =
+        sqlx::query_as("SELECT path, width, height FROM media").fetch_one(&pool).await.unwrap();
+    assert!(name.ends_with(".png") && (w, h) == (8, 6));
+    let (st, headers, _) = get(&app, &format!("/uploads/{name}")).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "image/png");
+    assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    // Path traversal dan nama tidak sah
+    assert_eq!(get(&app, "/uploads/..%2Fcms.db").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(get(&app, "/uploads/abc.png").await.0, StatusCode::NOT_FOUND);
+
+    // Hapus
+    let id: i64 = sqlx::query_scalar("SELECT id FROM media").fetch_one(&pool).await.unwrap();
+    let (ck2, csrf2) = csrf_for(&app, "/admin/media", &session).await;
+    let del = form(Request::builder().uri(format!("/admin/media-remove/{id}")), &ck2, format!("csrf={csrf2}"));
+    assert_eq!(app.clone().oneshot(del).await.unwrap().status(), StatusCode::SEE_OTHER);
+    assert_eq!(get(&app, &format!("/uploads/{name}")).await.0, StatusCode::NOT_FOUND);
+    let _ = std::fs::remove_dir_all(dir);
 }

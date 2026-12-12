@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Komentar{% endblock %}
+{% block cls %}wide{% endblock %}
+{% block content %}
+<h1>Komentar</h1>
+<p><a href="/admin">&larr; Dasbor</a> &middot;
+<a href="/admin/comments?status=pending">Menunggu</a> &middot;
+<a href="/admin/comments?status=approved">Disetujui</a> &middot;
+<a href="/admin/comments?status=spam">Spam</a></p>
+{% for c in rows %}
+<div class="comment">
+<p class="meta"><strong>{{ c.author }}</strong> ({{ c.email }}) pada <a href="/{{ c.post_slug }}">{{ c.post_title }}</a> &middot; {{ c.date }} &middot; {{ c.status }}</p>
+<p class="cbody">{{ c.body }}</p>
+<form class="inline" method="post" action="/admin/moderate/{{ c.id }}/approve"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Setujui</button></form>
+<form class="inline" method="post" action="/admin/moderate/{{ c.id }}/spam"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Spam</button></form>
+<form class="inline" method="post" action="/admin/moderate/{{ c.id }}/remove"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Hapus</button></form>
+</div>
+{% endfor %}
+{% if rows.is_empty() %}<p class="hint">Tidak ada komentar.</p>{% endif %}
+{% endblock %}

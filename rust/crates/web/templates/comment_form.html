@@ -1,0 +1,22 @@
+{% extends "public_base.html" %}
+{% block title %}Komentar - {{ site.title }}{% endblock %}
+{% block head %}<meta name="robots" content="noindex">{% endblock %}
+{% block content %}
+<h1>Komentar untuk "{{ post_title }}"</h1>
+{% if let Some(m) = notice %}<div class="ok" role="status">{{ m }}</div>{% endif %}
+{% if let Some(e) = error %}<div class="err" role="alert">{{ e }}</div>{% endif %}
+{% if !done %}
+<form method="post" action="/comment/{{ post_id }}">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="hp" aria-hidden="true"><label>Website <input name="website" tabindex="-1" autocomplete="off"></label></div>
+<label for="author">Nama</label>
+<input id="author" name="author" required maxlength="100" value="{{ author }}">
+<label for="email">Email (tidak ditampilkan)</label>
+<input id="email" name="email" type="email" required maxlength="254" value="{{ email }}">
+<label for="body">Komentar</label>
+<textarea id="body" name="body" required maxlength="5000" rows="6">{{ body }}</textarea>
+<button type="submit">Kirim</button>
+</form>
+{% endif %}
+<p><a href="/{{ slug }}">&larr; Kembali ke tulisan</a></p>
+{% endblock %}

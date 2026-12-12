@@ -1,7 +1,12 @@
 {% extends "public_base.html" %}
 {% block head %}<meta name="description" content="{{ site.title }}">
-<link rel="canonical" href="{{ canonical }}">{% endblock %}
+<link rel="canonical" href="{{ canonical }}">
+{% if noindex %}<meta name="robots" content="noindex">{% endif %}{% endblock %}
 {% block content %}
+{% if let Some(h) = heading %}<h1>{{ h }}</h1>{% endif %}
+<form class="search" method="get" action="/search" role="search">
+<input name="q" type="search" placeholder="Cari tulisan" value="{{ query }}" maxlength="100" aria-label="Cari">
+</form>
 {% if posts.is_empty() %}<p class="hint">Belum ada tulisan.</p>{% endif %}
 {% for p in posts %}
 <article class="item">
@@ -11,7 +16,7 @@
 </article>
 {% endfor %}
 <nav class="pager">
-{% if let Some(n) = prev %}<a rel="prev" href="/?page={{ n }}">&larr; Lebih baru</a>{% endif %}
-{% if let Some(n) = next %}<a rel="next" href="/?page={{ n }}">Lebih lama &rarr;</a>{% endif %}
+{% if let Some(n) = prev %}<a rel="prev" href="{{ pager_base }}page={{ n }}">&larr; Lebih baru</a>{% endif %}
+{% if let Some(n) = next %}<a rel="next" href="{{ pager_base }}page={{ n }}">Lebih lama &rarr;</a>{% endif %}
 </nav>
 {% endblock %}

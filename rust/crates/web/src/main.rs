@@ -14,7 +14,8 @@ async fn main() -> Result<()> {
 
     let pool = db::connect(&database_url).await?;
     let site_url = std::env::var("SITE_URL").unwrap_or_else(|_| format!("http://{addr}"));
-    let state = web::AppState::new(pool, secure_cookies).await?.with_site_url(&site_url);
+    let state = web::AppState::new(pool, secure_cookies).await?.with_site_url(&site_url)
+        .with_uploads_dir(std::env::var("UPLOADS_DIR").unwrap_or_else(|_| "data/uploads".into()));
     if !state.is_installed() {
         tracing::info!("belum terpasang: buka http://{addr}/install");
     }

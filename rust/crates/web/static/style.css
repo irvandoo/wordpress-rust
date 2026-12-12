@@ -30,3 +30,11 @@ body.site{display:block;place-items:initial}
 .prose table{display:block;overflow:auto}
 .pager{display:flex;justify-content:space-between;margin-top:2rem}
 .foot{max-width:44rem;margin:0 auto;padding:1rem;color:var(--muted);font-size:.85rem}
+.search{margin:0 0 1.5rem}
+.comments{margin-top:2.5rem;border-top:1px solid var(--line);padding-top:1rem}
+.comment{padding:.6rem 0;border-bottom:1px solid var(--line)}
+.cbody{white-space:pre-wrap;overflow-wrap:anywhere}
+.ok{background:#eaf7ea;color:#165a16;padding:.6rem .8rem;border-radius:8px;margin-bottom:.5rem}
+.hp{position:absolute;left:-9999px;height:0;overflow:hidden}
+form.inline{display:inline-block;width:auto;margin-right:.4rem}
+form.inline button{width:auto;margin-top:.3rem;padding:.35rem .8rem}

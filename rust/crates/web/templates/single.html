@@ -11,5 +11,17 @@
 <h1>{{ title }}</h1>
 {% if is_post %}<p class="meta"><time datetime="{{ date }}">{{ date }}</time></p>{% endif %}
 <div class="prose">{{ body_html|safe }}</div>
+{% if is_post %}
+<p class="meta">{% for c in categories %}<a href="/category/{{ c.1 }}">{{ c.0 }}</a> {% endfor %}{% for t in tags %}<a href="/tag/{{ t.1 }}">#{{ t.0 }}</a> {% endfor %}</p>
 </article>
+<section class="comments" aria-labelledby="komentar">
+<h2 id="komentar">Komentar ({{ comments.len() }})</h2>
+{% for c in comments %}
+<div class="comment"><p class="meta"><strong>{{ c.author }}</strong> &middot; {{ c.date }}</p><p class="cbody">{{ c.body }}</p></div>
+{% endfor %}
+<p><a href="/comment/{{ post_id }}">Tulis komentar</a></p>
+</section>
+{% else %}
+</article>
+{% endif %}
 {% endblock %}

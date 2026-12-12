@@ -2,7 +2,7 @@
 
 use crate::auth::CurrentUser;
 use crate::pages::{csrf_ok, current_user, html, issue_csrf, server_error};
-use crate::{AppState, content};
+use crate::{AppState, content, terms};
 use askama::Template;
 use axum::{
     Form,
@@ -41,6 +41,9 @@ struct EditPage<'a> {
     title: &'a str,
     slug: &'a str,
     body_md: &'a str,
+    categories: &'a str,
+    tags: &'a str,
+    show_terms: bool,
     published: bool,
     can_delete: bool,
     id: i64,
@@ -132,6 +135,9 @@ pub async fn new_get(State(state): State<AppState>, jar: CookieJar, Path(kind_pa
         title: "",
         slug: "",
         body_md: "",
+        categories: "",
+        tags: "",
+        show_terms: kind == "post",
         published: false,
         can_delete: false,
         id: 0,
@@ -149,6 +155,10 @@ pub struct ContentForm {
     body_md: String,
     #[serde(default)]
     status: String,
+    #[serde(default)]
+    categories: String,
+    #[serde(default)]
+    tags: String,
 }
 
 fn validate(f: &ContentForm) -> Result<(), &'static str> {
@@ -176,6 +186,9 @@ fn rerender(state: &AppState, jar: CookieJar, kind_path: &str, label: &str, acti
         title: &f.title,
         slug: &f.slug,
         body_md: &f.body_md,
+        categories: &f.categories,
+        tags: &f.tags,
+        show_terms: kind_path == "posts",
         published: f.status == "published",
         can_delete: id != 0,
         id,
@@ -224,9 +237,21 @@ pub async fn new_post(
     .execute(&state.pool)
     .await;
     match res {
-        Ok(_) => Redirect::to(&format!("/admin/{kind_path}")).into_response(),
+        Ok(done) => {
+            if kind == "post" {
+                if let Err(e) = save_terms(&state, done.last_insert_rowid(), &f).await {
+                    return server_error(e);
+                }
+            }
+            Redirect::to(&format!("/admin/{kind_path}")).into_response()
+        }
         Err(e) => server_error(e),
     }
+}
+
+async fn save_terms(state: &AppState, id: i64, f: &ContentForm) -> Result<(), sqlx::Error> {
+    terms::set_terms(&state.pool, id, "category", &terms::parse_names(&f.categories)).await?;
+    terms::set_terms(&state.pool, id, "tag", &terms::parse_names(&f.tags)).await
 }
 
 async fn load(state: &AppState, kind: &str, id: i64) -> Result<Option<(i64, String, String, String, String)>, sqlx::Error> {
@@ -251,6 +276,8 @@ pub async fn edit_get(State(state): State<AppState>, jar: CookieJar, Path((kind_
     if !can_manage(&user, kind, Some(row.0)) {
         return forbidden();
     }
+    let cats = terms::names_csv(&state.pool, id, "category").await;
+    let tags = terms::names_csv(&state.pool, id, "tag").await;
     let (jar, csrf) = issue_csrf(&state, jar);
     let page = EditPage {
         csrf: &csrf,
@@ -261,6 +288,9 @@ pub async fn edit_get(State(state): State<AppState>, jar: CookieJar, Path((kind_
         title: &row.1,
         slug: &row.2,
         body_md: &row.3,
+        categories: &cats,
+        tags: &tags,
+        show_terms: kind == "post",
         published: row.4 == "published",
         can_delete: true,
         id,
@@ -325,6 +355,11 @@ pub async fn edit_post(
     .await;
     match res {
         Ok(_) => {
+            if kind == "post" {
+                if let Err(e) = save_terms(&state, id, &f).await {
+                    return server_error(e);
+                }
+            }
             // Bila slug kembali ke nilai lama, hapus redirect yang menunjuk ke dirinya sendiri.
             let _ = sqlx::query("DELETE FROM redirects WHERE from_path = ?")
                 .bind(format!("/{slug}"))
