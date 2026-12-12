@@ -3,7 +3,7 @@
 {% block content %}
 <h1>{{ site_title }}</h1>
 <p>Halo, <strong>{{ login }}</strong> ({{ role }}).</p>
-<p><a href="/admin/posts">Post</a> &middot; <a href="/admin/pages">Halaman</a> &middot; <a href="/admin/comments">Komentar</a> &middot; <a href="/admin/media">Media</a> &middot; <a href="/" target="_blank" rel="noopener">Lihat situs</a></p>
+<p><a href="/admin/posts">Post</a> &middot; <a href="/admin/pages">Halaman</a> &middot; <a href="/admin/comments">Komentar</a> &middot; <a href="/admin/media">Media</a> &middot; <a href="/admin/tokens">Token API</a> &middot; <a href="/" target="_blank" rel="noopener">Lihat situs</a></p>
 <form method="post" action="/logout">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <button type="submit">Keluar</button>

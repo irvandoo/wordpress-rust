@@ -11,5 +11,6 @@
 | 4 | Hardening dan backup terjadwal ([security.md](security.md), [runbook.md](runbook.md)) | Terbuka |
 | 4 | Tes otomatis dan phpcs ([testing.md](testing.md)) | Terbuka |
 | 2 | CMS Rust: kategori/tag, komentar, media, pencarian, API baca-saja, impor WP, CLI install | Selesai |
-| 3 | CMS Rust: API tulis + token, WebP/AVIF, thumbnail, impor komentar/media, uji impor ke situs WP nyata | Terbuka |
-| 3 | CMS Rust: pembatas per-IP, deploy (Docker/CI), tema Ipsum sebagai tema publik | Terbuka |
+| 3 | CMS Rust: API tulis + token, tema Ipsum, Docker/CI | Selesai |
+| 3 | CMS Rust: WebP/AVIF, thumbnail, impor komentar/media, uji impor ke situs WP nyata | Terbuka |
+| 3 | CMS Rust: pembatas per-IP dan pembatas API | Terbuka |

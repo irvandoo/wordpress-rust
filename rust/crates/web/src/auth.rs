@@ -27,7 +27,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn token_hash(token: &str) -> String {
+pub fn token_hash(token: &str) -> String {
     hex(&Sha256::digest(token.as_bytes()))
 }
 
@@ -111,6 +111,23 @@ pub async fn user_for_session(pool: &SqlitePool, token: &str) -> Option<CurrentU
     .fetch_optional(pool)
     .await
     .ok()?;
+    row.map(|(id, login, role)| CurrentUser { id, login, role })
+}
+
+/// Pengguna pemilik token API (`Authorization: Bearer cms_...`).
+pub async fn user_for_api_token(pool: &SqlitePool, token: &str) -> Option<CurrentUser> {
+    let hash = token_hash(token);
+    let row: Option<(i64, String, String)> = sqlx::query_as(
+        "SELECT u.id, u.login, u.role FROM api_tokens a JOIN users u ON u.id = a.user_id WHERE a.token_hash = ?",
+    )
+    .bind(&hash)
+    .fetch_optional(pool)
+    .await
+    .ok()?;
+    let _ = sqlx::query("UPDATE api_tokens SET last_used = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE token_hash = ?")
+        .bind(&hash)
+        .execute(pool)
+        .await;
     row.map(|(id, login, role)| CurrentUser { id, login, role })
 }
 

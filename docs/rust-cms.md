@@ -18,10 +18,12 @@ Axum 0.8, Askama 0.14, SQLx 0.8 + SQLite (WAL), Argon2id, sesi sendiri (token ac
 | Media: validasi isi gambar, metadata dibuang, penyajian aman `/uploads/{nama}` | Selesai |
 | SEO: canonical, meta, Open Graph, JSON-LD, sitemap, robots, RSS | Selesai |
 | Redirect 301 otomatis saat slug berubah dan saat impor WordPress | Selesai |
-| API JSON baca-saja `/api/v1/*` + OpenAPI `/api/v1/openapi.json` (CORS GET) | Selesai |
+| API JSON `/api/v1/*` (GET publik) + OpenAPI `/api/v1/openapi.json` (CORS GET) | Selesai |
 | Impor WordPress: `web import-wp <url>` (REST) dan `web import-wxr <file>` | Selesai (REST langsung belum diuji ke situs nyata) |
 | Pembersihan shortcode/page builder saat impor | Selesai |
-| API tulis (POST/PUT) dan token API | Belum |
+| API tulis (POST/PUT/DELETE) dengan token Bearer, dikelola di `/admin/tokens` (token disimpan sebagai hash) | Selesai |
+| Tampilan publik memakai token desain Ipsum (palet, mode gelap otomatis, tanpa font eksternal) | Selesai |
+| Dockerfile (non-root, volume `data/`) dan GitHub Actions (tes, clippy, cargo-audit) | Selesai (Docker belum diuji build) |
 | Konversi WebP/AVIF lossy, thumbnail multi-ukuran | Belum |
 | Impor komentar dan media dari WordPress | Belum |
 
@@ -36,6 +38,21 @@ web import-wp https://situs-lama.id               # via /wp-json/wp/v2
 web import-wxr ekspor.xml                         # Alat > Ekspor di WordPress
 ```
 Impor idempoten (slug yang sudah ada dilewati), mempertahankan slug, tanggal, kategori/tag, dan membuat redirect 301 dari path lama (mis. `/2020/05/judul`) ke `/judul`. Konten HTML disimpan apa adanya lalu disanitasi saat dirender.
+
+## Docker
+```
+cd rust
+docker build -t cms-rust .
+docker run -p 3000:3000 -v cms-data:/home/cms/data -e SITE_URL=https://situs-anda.id -e COOKIE_SECURE=1 cms-rust
+```
+Image belum pernah saya build di mesin ini (Docker tidak dipakai di sini), jadi periksa saat pertama kali dijalankan.
+
+## API tulis
+```
+curl -X POST $SITE/api/v1/posts -H "Authorization: Bearer cms_..." -H "Content-Type: application/json" \
+  -d '{"title":"Judul","content_markdown":"isi","status":"published","categories":["Dev"],"tags":["rust"]}'
+```
+`PUT`/`DELETE` ke `/api/v1/posts/{id}`; halaman lewat `/api/v1/pages`. Hak akses mengikuti peran pemilik token. Tidak ada pembatas kecepatan di API; pasang di proxy.
 
 ## Menjalankan
 ```

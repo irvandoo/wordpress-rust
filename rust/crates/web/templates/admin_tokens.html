@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Token API{% endblock %}
+{% block cls %}wide{% endblock %}
+{% block content %}
+<h1>Token API</h1>
+<p><a href="/admin">&larr; Dasbor</a></p>
+{% if let Some(t) = new_token %}
+<div class="ok" role="status">Salin token ini sekarang; tidak akan ditampilkan lagi:<br><code>{{ t }}</code></div>
+{% endif %}
+<form method="post" action="/admin/tokens">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label for="name">Nama token</label>
+<input id="name" name="name" maxlength="60" placeholder="mis. skrip-deploy">
+<button type="submit">Buat token</button>
+</form>
+<p class="hint">Pakai di header <code>Authorization: Bearer &lt;token&gt;</code> untuk <code>POST/PUT/DELETE /api/v1/posts</code>. Hak akses sama dengan akun Anda.</p>
+<table>
+<thead><tr><th>Nama</th><th>Dibuat</th><th>Terakhir dipakai</th><th></th></tr></thead>
+<tbody>
+{% for r in rows %}
+<tr><td>{{ r.name }}</td><td>{{ r.created }}</td><td>{{ r.last_used }}</td>
+<td><form class="inline" method="post" action="/admin/tokens/{{ r.id }}/revoke"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Cabut</button></form></td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% endblock %}

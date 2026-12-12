@@ -11,6 +11,7 @@ mod media;
 mod pages;
 mod public;
 mod terms;
+mod tokens;
 
 use axum::{
     Router,
@@ -115,6 +116,8 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/media", get(media::list))
         .route("/admin/media-upload", post(media::upload).layer(DefaultBodyLimit::max(12 * 1024 * 1024)))
         .route("/admin/media-remove/{id}", post(media::remove))
+        .route("/admin/tokens", get(tokens::list).post(tokens::create))
+        .route("/admin/tokens/{id}/revoke", post(tokens::revoke))
         .route("/admin/comments", get(comments::queue))
         .route("/admin/moderate/{id}/{action}", post(comments::moderate))
         .route("/admin/{kind}", get(admin::list))

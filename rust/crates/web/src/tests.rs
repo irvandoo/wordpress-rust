@@ -475,3 +475,62 @@ async fn json_api() {
     let (_, _, spec) = get(&app, "/api/v1/openapi.json").await;
     assert!(spec.contains("\"openapi\":\"3.0.3\""));
 }
+
+#[tokio::test]
+async fn api_write_with_token() {
+    let pool = db::connect("sqlite::memory:").await.unwrap();
+    let app = router(AppState::new(pool.clone(), false).await.unwrap().with_site_url("https://contoh.id"));
+    let session = install_and_login(&app).await;
+
+    // Buat token lewat dasbor; token mentah tampil sekali dan tidak disimpan polos
+    let (ck, csrf) = csrf_for(&app, "/admin/tokens", &session).await;
+    let res = app.clone().oneshot(form(Request::builder().uri("/admin/tokens"), &ck, format!("csrf={csrf}&name=ci"))).await.unwrap();
+    let page = text(res).await;
+    let token = page.split("<code>").nth(1).unwrap().split("</code>").next().unwrap().to_string();
+    assert!(token.starts_with("cms_"));
+    let stored: String = sqlx::query_scalar("SELECT token_hash FROM api_tokens").fetch_one(&pool).await.unwrap();
+    assert_ne!(stored, token);
+
+    let call = |method: &str, uri: &str, auth: Option<&str>, body: &str| {
+        let mut r = Request::builder().method(method).uri(uri).header(header::CONTENT_TYPE, "application/json");
+        if let Some(a) = auth {
+            r = r.header(header::AUTHORIZATION, a);
+        }
+        r.body(Body::from(body.to_string())).unwrap()
+    };
+    let bearer = format!("Bearer {token}");
+    let payload = r##"{"title":"Dari API","content_markdown":"# Hai\n\n<script>x()</script>teks","status":"published","categories":["Dev"],"tags":["rust"]}"##;
+
+    // Tanpa/salah token ditolak
+    assert_eq!(app.clone().oneshot(call("POST", "/api/v1/posts", None, payload)).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(app.clone().oneshot(call("POST", "/api/v1/posts", Some("Bearer salah"), payload)).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    // Validasi
+    assert_eq!(app.clone().oneshot(call("POST", "/api/v1/posts", Some(&bearer), r#"{"title":""}"#)).await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Buat
+    let res = app.clone().oneshot(call("POST", "/api/v1/posts", Some(&bearer), payload)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let v: serde_json::Value = serde_json::from_str(&text(res).await).unwrap();
+    let (id, url) = (v["id"].as_i64().unwrap(), v["url"].as_str().unwrap().to_string());
+    assert_eq!(url, "https://contoh.id/dari-api");
+    let (st, _, page) = get(&app, "/dari-api").await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(!page.contains("<script>x()"));
+    assert!(get(&app, "/tag/rust").await.2.contains("Dari API"));
+
+    // Ubah (slug berganti => redirect)
+    let upd = r#"{"title":"Dari API","slug":"baru","content_markdown":"isi baru","status":"published"}"#;
+    assert_eq!(app.clone().oneshot(call("PUT", &format!("/api/v1/posts/{id}"), Some(&bearer), upd)).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(get(&app, "/dari-api").await.0, StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(get(&app, "/baru").await.0, StatusCode::OK);
+
+    // Hapus
+    assert_eq!(app.clone().oneshot(call("DELETE", &format!("/api/v1/posts/{id}"), Some(&bearer), "")).await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(get(&app, "/baru").await.0, StatusCode::NOT_FOUND);
+
+    // Token dicabut => tidak berlaku lagi
+    let tid: i64 = sqlx::query_scalar("SELECT id FROM api_tokens").fetch_one(&pool).await.unwrap();
+    let (ck, csrf) = csrf_for(&app, "/admin/tokens", &session).await;
+    app.clone().oneshot(form(Request::builder().uri(format!("/admin/tokens/{tid}/revoke")), &ck, format!("csrf={csrf}"))).await.unwrap();
+    assert_eq!(app.clone().oneshot(call("POST", "/api/v1/posts", Some(&bearer), payload)).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+}

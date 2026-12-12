@@ -58,7 +58,7 @@ fn kind_of(path: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// Aturan akses: halaman hanya editor/admin; author hanya mengelola post miliknya.
-fn can_manage(user: &CurrentUser, kind: &str, author_id: Option<i64>) -> bool {
+pub(crate) fn can_manage(user: &CurrentUser, kind: &str, author_id: Option<i64>) -> bool {
     match user.role.as_str() {
         "admin" | "editor" => true,
         "author" => kind == "post" && author_id.is_none_or(|a| a == user.id),

@@ -28,7 +28,7 @@ Rincian ada di [docs/features.md](docs/features.md).
 
 ## CMS Rust (folder `rust/`)
 
-Selain basis WordPress, repositori ini memuat CMS yang ditulis ulang dalam Rust (Axum, SQLx + SQLite, Askama): installer, login, post/halaman Markdown, kategori/tag, komentar bermoderasi, unggah media, SEO (sitemap, RSS, JSON-LD), API JSON dengan OpenAPI, dan impor dari WordPress (REST atau WXR). Satu binary, tanpa server database terpisah.
+Selain basis WordPress, repositori ini memuat CMS yang ditulis ulang dalam Rust (Axum, SQLx + SQLite, Askama): installer, login, post/halaman Markdown, kategori/tag, komentar bermoderasi, unggah media, SEO (sitemap, RSS, JSON-LD), API JSON (baca publik, tulis dengan token) dengan OpenAPI, Dockerfile dan CI, dan impor dari WordPress (REST atau WXR). Satu binary, tanpa server database terpisah.
 
 ```
 cd rust
